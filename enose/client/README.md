@@ -1,6 +1,7 @@
 # enose/client — Client commands and options
 
-Reference for **3.3.0**. The hardware/API client runs separately from the
+Reference for **3.3.0 plus the working-tree menu-1 baseline fix**. The published
+3.3.0 wheel does not include that fix. The hardware/API client runs separately from the
 server; it needs neither Torch, Florence weights nor a GPU. Install it using
 [Client quickstart](../../docs/CLIENT_QUICKSTART.md) or the
 [Windows wheel guide](../../docs/CLIENT_WINDOWS_INSTALL.md).
@@ -161,8 +162,9 @@ and confirmation flags. Graceful exit saves it; forced termination may not.
 enose-client --port_enose /dev/ttyACM0 --live --headless --live-classify --record-session outputs/session-01.npz --server http://SERVER:8016
 ```
 
-Baseline-relative models need **Live → Set clean-air baseline** before live
-inference/online learning. The baseline binds to board/configuration,
+Standalone Live inference with baseline-relative models needs
+**Live → Set clean-air baseline** first. Updated menu 1 instead captures clean
+air locally within its own full training cycle, as described below. The baseline binds to board/configuration,
 connection segment and publisher session. Recapture after these change or the
 server restarts. Local `--live-baseline` is unrelated.
 
@@ -173,7 +175,7 @@ for remote CSV/manual/model functions when no hardware is connected.
 
 | Menu | Action | Browser equivalent / requirement |
 |---|---|---|
-| 1 | Full vision + smell training cycle | Camera + sensor or simulation; Florence required; not the same as browser CSV training |
+| 1 | Full vision + smell training cycle; integrated clean-air capture for relative models | Fitted active model, compatible units, camera + sensor or simulation; Florence required; not browser CSV training |
 | 2 | Vision only | Camera; Florence required |
 | 3 | Current smell | Classify for manual values; Live for streamed samples |
 | 4 | Model information | Model Info |
@@ -189,10 +191,20 @@ for remote CSV/manual/model functions when no hardware is connected.
 | 0 | Exit with cleanup | Closing browser does not stop client/heater |
 
 Menu 5's default target is `Gas name`; explicitly enter `smell_label` for the
-canonical examples. There is no client-menu candidate promotion action and no
-dedicated server clean-air baseline capture action. For a client-only initial
-pipeline test use the documented baseline-`none` recipe; local
-`--live-baseline` never substitutes for a server baseline.
+canonical examples. There is no client-menu candidate promotion action or
+separate baseline menu. For a client-only initial pipeline test, the documented
+baseline-`none` recipe remains available.
+
+In the updated source client, menu 1 checks the active fitted model and unit
+compatibility before taking a photo. Relative modes (`delta`, `ratio`,
+`logratio`) then require explicit verified-clean-air confirmation and a separate
+60-second stable capture before analyte recording. The client applies it to the
+server with the same acquisition/session identity and proceeds only when
+`applied: true`. Failed capture or observed identity changes stop learning.
+Mode `none` explicitly skips this step. No new CLI flag or heater command is
+introduced. See [the complete baseline procedure](../../docs/CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
+Local `--live-baseline` never substitutes for a server baseline. The published
+3.3.0 wheel still requires the older API/UI baseline workflow.
 
 Browser Train also supports extraction preview, row annotations, recording
 date/identity and plateau parameters. Model Info supports paired independent

@@ -244,6 +244,14 @@ merge history `n`, candidate staging `n` (immediate activation), and baseline
 is only for verified stable rows. Use routine historical merging after
 initializing compatible units, not repeated replacement.
 
+With the updated source client, menu 1 checks model readiness/units before the
+photo and captures a separate 60-second clean-air baseline for relative models
+after detection, before analyte recording. Confirm verified clean air only after
+recovery and temperature stabilization; rejected capture stops learning. No
+browser or manual API command is required. See the [complete client procedure](CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
+This fix is not included in the published 3.3.0 wheel. Standalone Live inference
+still uses the existing server-baseline API/UI workflow.
+
 ### Browser alternative
 
 In the browser's Train tab, upload labelled R1–R17 data with `smell_label`

@@ -1,7 +1,9 @@
 # Train the first PCB model through the client — CSV format and recovery
 
-This guide describes the current **3.3.0 client script**, without using the
-browser UI. Use it before menu 1 on a fresh server, or after an error about
+This guide describes the client script without using the browser UI.
+The integrated menu-1 baseline capture below is a **working-tree source change**;
+the published **3.3.0 wheel does not include it**. Use this guide before menu 1
+on a fresh server, or after an error about
 unverified historical resistance units. Installation is in
 [CLIENT_QUICKSTART.md](CLIENT_QUICKSTART.md); all flags are in the
 [client reference](../enose/client/README.md).
@@ -16,7 +18,7 @@ client model-path argument and no model selection step inside menu 1.
 |---|---|
 | 5 — Learn from CSV | Initialize or retrain a model from labelled data |
 | 4 — Model info | Check which classes are active on this server |
-| 1 — Full training cycle | Take photo, localize object, record sensors, confirm identity, update the existing model |
+| 1 — Full training cycle | Check model/units, take photo, localize object, capture clean-air baseline when required, record analyte, confirm identity, update the existing model |
 
 Menu 1 cannot currently bootstrap a fresh server from a single smell. Its
 100 recorded frames become at most five stable median windows, still belonging
@@ -220,13 +222,65 @@ After menu 5 succeeds:
 
 The server automatically uses/saves its active classifier. Restart it from the
 same working directory/persistent Docker mount to reload the same model/history.
-The `none` first-test recipe needs no log-ratio baseline. If later retraining
-with `logratio`, capture matching session clean air through the supported
-baseline API/UI before live inference/online learning; the current client menu
-does not expose a dedicated server-baseline capture action. `--live-baseline`
-only changes the local plot.
+The `none` first-test recipe needs no clean-air baseline. Relative models
+(`delta`, `ratio`, `logratio`) use the integrated menu-1 capture described below.
+For standalone Live inference or other menu/API operations, the existing server
+baseline API/UI workflow remains necessary; there is no separate baseline menu.
+`--live-baseline` only changes the local plot.
 
-## 6. Errors and expected results
+## 6. Full training cycle: capture clean air in the client
+
+**Requires the updated source client; not included in the published 3.3.0 wheel.**
+No browser, live-stream session, second terminal or manual HTTP request is needed
+for this menu-1 workflow. Start with a fitted active model and verified units
+matching the connected sensor. Menu 1 checks those prerequisites before taking
+the photo; use menu 5 first if initial training or unit recovery is required.
+
+1. Select **1 — Full training cycle**. Steps 1–2 capture the photo and localize
+   the object. Visual detection is not chemical ground truth.
+2. For a relative model, **Step 3** asks you to place the sensor in verified
+   clean air. Remove the analyte, allow full recovery, and wait for stable
+   readings at the intended operating temperature. Confirm only when ready.
+   The client does not enable heating or change its setpoint here.
+3. The client collects a **60-second clean-air window locally** and checks
+   resistance validity, freshness, stability and acquisition identity. It sends
+   the accepted readings to the server's `/smell/baseline` endpoint with the
+   same acquisition metadata and client session used for the later update.
+   Continue only after the server confirms `applied: true`. Accepted air readings
+   are logged locally; that baseline operation does not itself train an air class.
+4. **Step 4** records the analyte. Present the verified sample only when prompted.
+5. **Step 5** asks you to confirm actual chemical identity, not just the visual
+   object name, then performs online learning. Do not reconnect the board, change its
+   critical acquisition settings, switch server/model or restart either process
+   between baseline capture and the analyte update.
+
+Every relative-model full cycle captures fresh clean air; a previous cycle's
+baseline does not skip Step 3. Baseline mode `none` explicitly skips this capture
+and proceeds with absolute resistance. `--time` and `--samples` configure the
+analyte recording, not the separate 60-second baseline window.
+
+The baseline gate requires at least **10 valid readings**, **30 seconds** of
+observed span and **12 resistance channels with positive readings**. The
+80th percentile of per-channel relative median absolute deviations must not
+exceed **0.05**; the 80th percentile of per-channel absolute relative slopes
+must not exceed **0.002 per second**. These are software acceptance gates,
+not proof of clean-air composition or a certified operating temperature.
+Gaps longer than **5 seconds**, including a stopped stream at the end of capture,
+reject the baseline. For legacy hardware, the client discards queued e-nose and
+optional environmental UART input before each baseline read and before starting
+the analyte recording. Legacy firmware has no acquisition timestamps; host
+buffer handling does not certify physical measurement age. No `INFO`/`STATUS`
+or heater command is sent to legacy hardware.
+Invalid/stale readings, insufficient coverage, instability, changed board/config/
+connection segment/session, a rejected server baseline or an interrupted capture
+stop the cycle without submitting an analyte update. Recover/recheck clean air
+and start menu 1 again; do not loosen gates merely to accept unstable data.
+
+The original 3.3.0 wheel has no integrated capture step. Update the client source
+before using this procedure; `--live-baseline` is not a workaround because it
+only subtracts an initial value on the local plot.
+
+## 7. Errors and expected results
 
 | Message / symptom | Meaning and action |
 |---|---|
@@ -236,6 +290,8 @@ only changes the local plot.
 | Missing target column | Enter the exact header (`smell_label` versus default `Gas name`) and provide verified labels |
 | No valid labelled windows / at least two classes | Labels/extraction leave too few classes. Check stable portions, real timestamps and profile choice |
 | Unit conflict after selecting `--resistance-unit ohm` | Check canonical CSV unit column and active-model metadata; the flag does not repair either |
+| `Capture a clean-air baseline for this live session` | Updated menu 1 captures it before analyte recording for relative models. For other workflows, use the server baseline API/UI with the matching session |
+| Baseline capture rejected / too few stable readings | Keep the sensor in verified clean air, allow recovery and temperature stabilization, check acquisition freshness, then restart menu 1 |
 | Training succeeded but menu 4 shows old classes | Candidate may only be staged, or client targets another server. Verify URL and deployment policy |
 | Accuracy absent / generalization not estimable | Model can be fitted without enough independent exposure groups for a valid holdout; no accuracy should be invented |
 

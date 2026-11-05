@@ -228,6 +228,16 @@ transition/recovery leakage and supports R1–R17-only datasets. See
 [`docs/MODEL_IMPROVEMENTS.md`](docs/MODEL_IMPROVEMENTS.md) for the live-baseline
 workflow and independent-session benchmark.
 
+**Full-cycle clean air (updated source client):** menu 1 checks active-model
+readiness and units before taking a photo. After detection, relative models
+(`delta`, `ratio`, `logratio`) ask for verified, recovered clean air at stable
+operating temperature and collect a separate 60-second baseline before the
+analyte. Learning proceeds only after the server accepts it; mode `none` skips
+this step. No browser or manual HTTP request is needed. See
+[the client-only procedure](docs/CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
+This source fix is not in the published **3.3.0 wheel**. Standalone Live inference
+still uses its existing server-baseline workflow; `--live-baseline` is plot-only.
+
 ## Live streaming, drift, and replay
 
 * **Client — live dashboard:** run the client with `--live` (or pick menu

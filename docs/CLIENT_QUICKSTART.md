@@ -13,6 +13,10 @@ are documented in the client README.
 [Client-only training and CSV format](CLIENT_TRAINING.md). It gives the exact
 menu-5 answers, required unit/label columns, examples and the return to menu 1.
 
+**Source-client baseline fix:** updated menu 1 captures clean air directly for
+relative models, without the browser. The published 3.3.0 wheel does not yet
+include this change; see the [full procedure](CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
+
 ## Browser only — no installation
 
 Open `http://SERVER:8016/ui`.
@@ -145,7 +149,7 @@ recorded before HTTP. Slow network inference may skip published frames without
 blocking local capture. `--live-http-timeout 2` sets its separate deadline;
 `--prediction-confirmations 2` requires repeated local labels.
 
-For a baseline-relative model, first stream stable clean air, then click
+For standalone Live inference with a baseline-relative model, first stream stable clean air, then click
 **Live → Set clean-air baseline**. Recapture after reconnect, board/configuration
 or session changes, model reload or server restart. `--live-baseline` only
 changes the local plot and cannot substitute for this step. Fast predictions
@@ -166,6 +170,14 @@ The defaults are 60 s capture and 100 target readings; short/slow recordings
 need not reach that count. Timeout values above are initial CPU budgets, not
 latency promises. A bottle/vial can be grounded visually; its chemical contents
 cannot be established from appearance alone.
+
+Updated source menu 1 first checks that the active model is fitted and its units
+match the sensor. After photo/detection, relative modes (`delta`, `ratio`,
+`logratio`) ask for verified, recovered, stable clean air and collect a separate
+60-second baseline. Only an accepted server baseline permits analyte recording
+and learning. Mode `none` explicitly skips the air step. `--time`/`--samples`
+apply to analyte recording, not baseline duration. This does not alter heating
+controls. See [the capture steps and rejection conditions](CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
 
 ## Replay without hardware
 

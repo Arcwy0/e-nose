@@ -7,6 +7,10 @@ The old standalone `client_server.py` remains a legacy implementation; use the
 package client for the new backend. This workflow is included in release 3.3.0;
 previously published 3.2.2 wheels do not include it.
 
+The newer **working-tree source client** additionally captures clean air inside
+menu 1 for baseline-relative models; the published 3.3.0 wheel does not contain
+that fix. See [client-only baseline capture](CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
+
 ## Select acquisition
 
 Commands below run in the installed client environment. The server can continue
@@ -205,6 +209,17 @@ Manual Classify requires a declared resistance unit for verified-unit models.
 Live clean-air baselines are bound to board/configuration, connection segment,
 and publisher session; changes require a fresh baseline. A recorded physical
 identity is provenance, not proof of electrical cross-board equivalence.
+
+Updated menu 1 checks for an active fitted model and compatible units before
+taking the photo. After detection, relative modes (`delta`, `ratio`, `logratio`)
+require verified clean air, full recovery and stable operating temperature, then
+collect a separate 60-second window. Accepted readings establish the server
+baseline with the same acquisition/client-session identity as the later analyte
+update. Failed capture or observed board/configuration/connection/session changes
+stop learning. Mode `none` explicitly skips capture. The step sends no heating
+commands and does not replace the existing heater safety checks. Standalone
+Live/other-menu inference still uses the existing baseline API/UI workflow;
+`--live-baseline` remains local plot subtraction only.
 
 The UI defaults to staging candidates without changing active model/history.
 Historical merging is still the default data policy. API `stage_candidate=false`

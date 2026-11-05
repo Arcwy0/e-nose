@@ -98,6 +98,14 @@ CSV headers and exact menu-5 responses for initial fitting or unverified-unit
 recovery, then returns to menu 1 without browser interaction or a model path.
 Selecting `--resistance-unit ohm` does not add unit metadata to canonical CSVs.
 
+The published 3.3.0 wheel lacks the newer integrated clean-air step. With the
+updated source client, menu 1 checks the active fitted model and unit compatibility
+before the photo, then relative models capture 60 seconds of verified clean air
+after detection and before recording the analyte. No browser or second PowerShell
+terminal is needed. Wait for full recovery and stable operating temperature;
+only a baseline accepted by the server allows learning to continue. See the
+[full procedure](CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
+
 Review [PCB_ACQUISITION.md](PCB_ACQUISITION.md) before connecting the board.
 The default backend is the new binary USB CDC PCB, not the legacy board.
 Preflight observes acquisition/status without enabling heating:
@@ -140,7 +148,7 @@ Example offline CPU-server timing test:
 uv run --active --no-project enose-client --offline --server http://LAB_SERVER:8016 --vision-timeout 180 --scene-timeout 240
 ```
 
-Those are request deadlines, not a guaranteed inference time. Before live
+Those are request deadlines, not a guaranteed inference time. Before standalone live
 baseline-dependent predictions, capture current clean air after a new
 board/session or server restart. PCB ohms and legacy scaling must not be mixed
 without verified conversion and compatible training provenance.
