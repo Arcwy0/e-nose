@@ -9,6 +9,10 @@ without `/ui`. Check `http://SERVER:8016/health` before connecting hardware.
 All [client options and menu items](../enose/client/README.md#complete-cli-reference)
 are documented in the client README.
 
+**First model, or “unverified historical units” when using the client?** Follow
+[Client-only training and CSV format](CLIENT_TRAINING.md). It gives the exact
+menu-5 answers, required unit/label columns, examples and the return to menu 1.
+
 ## Browser only — no installation
 
 Open `http://SERVER:8016/ui`.
@@ -182,6 +186,27 @@ supplier CSV supports viewing/replay, but training needs verified labels or
 explicit source-row annotations.
 
 ## CSV training and deployment
+
+### Through the client script, without the browser
+
+Select **menu 5**. Read [the complete client procedure](CLIENT_TRAINING.md#5-client-only-first-model--unverified-unit-recovery)
+before the first new-PCB fit: canonical R1–R17 CSVs need a verified
+`resistance_unit` column on every row and at least two usable classes. Default
+target `Gas name` must be changed to `smell_label` if that is your header.
+
+For backed-up, incompatible-history recovery, answer **`n` to merge history**
+and **`n` to candidate staging**. These respectively select this CSV only and
+activate the resulting model immediately; they are not routine defaults.
+For the first test choose `balanced_rf`, baseline `none`, augmentation/SNV off,
+and raw profile only for already-curated stable rows. The client log's batch
+save-time timestamp is not a per-frame timeline for plateau extraction.
+
+Then check active classes with menu 4 and run menu 1 using actual hardware on
+the same server URL. No client model path or browser promotion is needed with
+immediate activation. A fresh one-smell menu-1 capture cannot bootstrap the
+model; failed first batches are not accumulated server-side.
+
+### Through the browser (optional alternative)
 
 1. In Train, upload CSV and declare actual units, date/session/recording identity.
 2. Provide a label column or verified row annotations; Preview also works without labels.

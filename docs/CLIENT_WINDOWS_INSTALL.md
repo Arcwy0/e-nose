@@ -92,6 +92,12 @@ chemical labels from filenames.
 
 ## 4. Hardware setup and options
 
+Before the first photo/recording cycle, follow
+[Client-only training and CSV format](CLIENT_TRAINING.md). It gives complete
+CSV headers and exact menu-5 responses for initial fitting or unverified-unit
+recovery, then returns to menu 1 without browser interaction or a model path.
+Selecting `--resistance-unit ohm` does not add unit metadata to canonical CSVs.
+
 Review [PCB_ACQUISITION.md](PCB_ACQUISITION.md) before connecting the board.
 The default backend is the new binary USB CDC PCB, not the legacy board.
 Preflight observes acquisition/status without enabling heating:

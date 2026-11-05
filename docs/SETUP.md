@@ -230,6 +230,22 @@ heater diagnostics appear in the browser; heater actuation remains local.
 
 ## 6. First training and classification
 
+### Client script only
+
+Use [CLIENT_TRAINING.md](CLIENT_TRAINING.md) for the complete **menu 5 → menu 4
+→ menu 1** procedure, full CSV examples and unit-conflict recovery. Initial
+training requires two usable classes; a lone acetone capture in menu 1 cannot
+initialize the model. Canonical R1–R17 CSVs need their own `resistance_unit`
+column; selecting the client's output unit does not annotate a CSV.
+
+For a deliberately backed-up first-model/replacement test, the guide specifies
+merge history `n`, candidate staging `n` (immediate activation), and baseline
+`none` to avoid a separate server-baseline capture requirement. Raw-row profile
+is only for verified stable rows. Use routine historical merging after
+initializing compatible units, not repeated replacement.
+
+### Browser alternative
+
 In the browser's Train tab, upload labelled R1–R17 data with `smell_label`
 (and optional environmental columns). Declare the correct resistance unit.
 The new board's supplier CSV contains resistance values but no chemical labels;

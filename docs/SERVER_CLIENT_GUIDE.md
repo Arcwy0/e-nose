@@ -169,6 +169,11 @@ it never establishes smell labels or measured physical-board identity.
 
 ## Training and candidate deployment
 
+For a **client-script-only** first model or unverified-unit recovery, use
+[CLIENT_TRAINING.md](CLIENT_TRAINING.md). It specifies the dataset structure,
+full CSV examples and exact menu-5 responses. This is distinct from the optional
+browser candidate workflow below. There is no model-path argument in the client.
+
 ### UI/menu defaults versus API defaults
 
 | Setting | Browser Train / client menu 5 | Direct CSV API default |

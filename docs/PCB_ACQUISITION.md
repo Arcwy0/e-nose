@@ -153,6 +153,13 @@ training on labelled, correctly annotated data. Do not clear historical files
 manually to bypass the checks. Correctly verified legacy CSVs can carry a
 `resistance_unit` column on every row; this is an annotation, not a conversion.
 
+For canonical R1–R17 CSVs, the column is necessary to establish the uploaded
+values' units; the client `--resistance-unit` flag and JSONL sidecar do not
+insert or substitute for it. Follow [client-only training and CSV format](CLIENT_TRAINING.md)
+for complete headers/examples and the exact menu-5 recovery sequence. Back up
+first; merge `n` replaces incompatible history and candidate `n` activates
+immediately. A fresh one-class menu-1 capture cannot initialize the model.
+
 Acquisition identity, units, board configuration, counters, host receive times,
 temperatures, and faults remain separate from the 22 canonical numeric fields.
 Live and manual acquired predictions enforce model-unit compatibility. Window

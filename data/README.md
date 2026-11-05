@@ -1,5 +1,16 @@
 # data/ — Training data + generated plots
 
+**Dataset structure and client-only import:** see
+[CLIENT_TRAINING.md](../docs/CLIENT_TRAINING.md#2-canonical-r1r17-csv-required-data-structure)
+for full CSV examples, required R1–R17/label/unit fields, optional timestamps
+and exposure IDs, and exact menu-5 first-model/recovery steps.
+
+For canonical PCB data, every row must declare verified `resistance_unit=ohm`
+(or its actual converted unit). The client output-unit flag does not add this
+column to a CSV. A first model needs at least two usable labels, normally
+stable air and the target analyte. The examples are synthetic format examples,
+not experimental datasets.
+
 Only this documentation and the directory placeholder are currently tracked.
 Experimental CSVs, including local reference files, are not supplied by a clone
 or wheel. Obtain approved data privately; never assume a local filename is

@@ -152,6 +152,12 @@ menu items and browser equivalents are in the
 The installed `enose-client` command works without a checkout; `scripts/`
 commands below require one. The wheel also installs `enose-server`.
 
+Before the first hardware training cycle, initialize a compatible model through
+**client menu 5**. Follow [client-only first training and CSV format](docs/CLIENT_TRAINING.md)
+for the exact prompt answers, full R1–R17 examples, required unit/label metadata,
+and recovery from unverified historical units. No UI or client model path is
+required. A single-smell menu-1 capture cannot initialize a fresh classifier.
+
 ```bash
 python scripts/run_client.py --offline --server http://localhost:8080
 ```
@@ -358,6 +364,7 @@ Third-party components keep their own licenses:
 - [**Setup guide**](docs/SETUP.md) — clone → venv → download Florence-2 → first classification
 - [**Client quickstart**](docs/CLIENT_QUICKSTART.md) — PCB, legacy, replay, preflight and live examples
 - [**Client options**](enose/client/README.md#complete-cli-reference) — every flag/default and menu/UI equivalents
+- [**Client-only training and CSV format**](docs/CLIENT_TRAINING.md) — first model, exact menu-5 answers and unit-conflict recovery
 - [**PC migration guide**](docs/MIGRATION.md) — move code, weights, trained models, data, and configuration safely
 - [**Stable/drift-robust training**](docs/MODEL_IMPROVEMENTS.md) — plateau extraction, recommended settings, live workflow, and benchmark
 - [Chemist guide](docs/CHEMIST_GUIDE.md) — no Python needed

@@ -65,6 +65,14 @@ Paths are relative to the client process's working directory.
 establishes the units of an old model or arbitrary canonical `R1`–`R17` CSV.
 Verified model/input units must match; unverified legacy units block PCB
 prediction/history merging. Do not change units merely to bypass that check.
+For canonical CSV training, supply a `resistance_unit` column on every row;
+`--resistance-unit ohm` does not annotate the uploaded file.
+
+**First model / unit-error recovery without the browser:** use
+[Client-only training and CSV format](../../docs/CLIENT_TRAINING.md).
+It lists every required field and the exact menu-5 responses, including why
+backed-up replacement needs merge `n` and immediate activation needs candidate
+`n`. A fresh single-smell menu-1 capture cannot initialize the classifier.
 
 ### Capture and vision deadlines
 
@@ -179,6 +187,12 @@ for remote CSV/manual/model functions when no hardware is connected.
 | 12 | Stop heater and verify zero duty | Local CLI/plot only; browser heater diagnostics are read-only |
 | 13 | Preflight / optional JSON report | Browser downloads server/live diagnostics, not local serial preflight |
 | 0 | Exit with cleanup | Closing browser does not stop client/heater |
+
+Menu 5's default target is `Gas name`; explicitly enter `smell_label` for the
+canonical examples. There is no client-menu candidate promotion action and no
+dedicated server clean-air baseline capture action. For a client-only initial
+pipeline test use the documented baseline-`none` recipe; local
+`--live-baseline` never substitutes for a server baseline.
 
 Browser Train also supports extraction preview, row annotations, recording
 date/identity and plateau parameters. Model Info supports paired independent
