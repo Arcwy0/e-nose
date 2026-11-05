@@ -95,6 +95,7 @@ async def get_model_info() -> JSONResponse:
     try:
         info = state.smell_classifier.get_model_info()
         info["resistance_unit"] = model_resistance_unit(state.smell_classifier)
+        info["baseline_context"] = getattr(state.smell_classifier, "live_baseline_context_", None)
         return JSONResponse(json_safe(info), headers=_NO_STORE)
     except Exception as e:
         print(f"[model_info] error: {e}")

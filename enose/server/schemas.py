@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -134,3 +134,6 @@ class ConsoleSensorData(BaseModel):
 
     values: str
     resistance_unit: Optional[str] = None
+    baseline_reference: Literal["training", "live"] = "training"
+    acquisition: Optional[Dict[str, Any]] = None
+    session_id: Optional[str] = None

@@ -120,13 +120,14 @@ def _run_classifier(sample: Dict[str, float], acquisition=None, session_id=None)
         probs = clf.predict_proba(sample)[0]
         pred = str(clf.classes_[int(np.argmax(probs))])
         prob_map = {str(c): float(p) for c, p in zip(clf.classes_, probs)}
-        # Keep payload small — top-3 only; the full probs vector is available
-        # via /smell/classify for anyone who needs it.
+        # Return the full vector once so terminal/CSV consumers do not need a
+        # duplicate inference request to reconstruct class probabilities.
         top3 = sorted(prob_map.items(), key=lambda kv: kv[1], reverse=True)[:3]
         return {
             "predicted": str(pred),
             "confidence": float(max(probs)),
             "top3": top3,
+            "probabilities": prob_map,
         }
     except Exception as e:  # pragma: no cover — defensive
         print(f"[live] classify failed: {e}")
@@ -186,7 +187,7 @@ async def push_sample(payload: LivePushPayload) -> Dict[str, Any]:
 
     eid = buffer.push(entry)
     result = {"ok": True, "id": eid, "buffered": len(buffer)}
-    result.update({k: entry[k] for k in ("predicted", "confidence", "top3", "prediction_error", "prediction_error_code") if k in entry})
+    result.update({k: entry[k] for k in ("predicted", "confidence", "top3", "probabilities", "prediction_error", "prediction_error_code") if k in entry})
     return result
 
 
@@ -215,12 +216,14 @@ async def clear() -> Dict[str, Any]:
 
 
 @router.get("/stats")
-async def stats() -> Dict[str, Any]:
+async def stats(session_id: Optional[str] = None) -> Dict[str, Any]:
     """Aggregate stats over the current buffer — per-sensor mean/std, sample count.
 
     Used by the drift endpoint and for a quick sanity glance in the UI.
     """
     items = buffer.snapshot()
+    if session_id:
+        items = [item for item in items if item.get("session_id") == session_id]
     n = len(items)
     if n == 0:
         return {"n": 0, "per_sensor": {}}

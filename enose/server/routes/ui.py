@@ -135,6 +135,13 @@ textarea{resize:vertical;font-family:monospace;font-size:.85rem}
       </select>
       <p id="classify-unit-hint" class="hint">Declare the units; numbers are not silently rescaled. They must match the trained model.</p>
 
+      <label for="classify-reference">Baseline reference</label>
+      <select id="classify-reference" onchange="updateManualReferenceHint()">
+        <option value="training">Offline diagnostic — saved training reference</option>
+        <option value="live">Current live sensor session reference</option>
+      </select>
+      <p id="classify-reference-hint" class="msg info">Offline diagnostic: uses the saved training reference, never another board's live baseline. This does not validate current sensor calibration.</p>
+
       <div style="margin-bottom:.75rem">
         <label for="qp">17 or 22 comma-separated values &mdash; R1, &hellip;, R17 [, T, H, CO2, H2S, CH2O]</label>
         <textarea id="qp" rows="2" placeholder="e.g. 15.2, 8.3, 12.1, 3.4, 18.9, 11.2, 9.8, 6.7, 14.3, 10.5, 13.2, 7.8, 5.6, 12.4, 8.9, 6.3, 11.7, 21.0, 49.0, 400, 0.0, 5.0"></textarea>
@@ -457,6 +464,11 @@ function clearAll(){ALL.forEach(n=>{const e=document.getElementById('s_'+n);if(e
 function msg(id,cls,html){document.getElementById(id).innerHTML=`<div class="msg ${cls}">${html}</div>`;}
 
 let hc=0;
+function updateManualReferenceHint(){
+  document.getElementById('classify-reference-hint').textContent=document.getElementById('classify-reference').value==='training'
+    ?'Offline diagnostic: uses the saved training reference, never another board\'s live baseline. This does not validate current sensor calibration.'
+    :'Live reference: enter values from the currently streaming board and session. Relative models require its captured clean-air baseline.';
+}
 async function classify(){
   const v=vals();
   if(v.length!==17&&v.length!==22){msg('cr','err','Need exactly 17 or 22 values.');return;}
@@ -468,7 +480,16 @@ async function classify(){
     const info=await infoResponse.json();
     const modelUnit=['ohm','kohm','mohm'].includes(info.resistance_unit)?info.resistance_unit:null;
     if(modelUnit&&unit!==modelUnit){msg('cr','err','Declare the entered resistance units. This model requires '+modelUnit+'; convert your values if necessary.');return;}
-    const r=await fetch('/smell/test_console',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({values:v.join(','),resistance_unit:unit})});
+    const reference=document.getElementById('classify-reference').value;
+    const payload={values:v.join(','),resistance_unit:unit,baseline_reference:reference};
+    if(reference==='live'&&((info.drift||{}).baseline_mode||'none')!=='none'){
+      const liveResponse=await fetch('/sensor/live/recent?limit=1',{cache:'no-store'});
+      if(!liveResponse.ok)throw new Error('Cannot read the current live session. Start client Live publishing first.');
+      const live=await liveResponse.json();const entry=(live.items||[]).slice(-1)[0];
+      if(!entry||!entry.acquisition||!entry.session_id||live.server_time-entry.t>5)throw new Error('No fresh live acquisition/session metadata. Start client Live publishing and capture its clean-air baseline.');
+      payload.acquisition=entry.acquisition;payload.session_id=entry.session_id;
+    }
+    const r=await fetch('/smell/test_console',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     const d=await r.json();
     if(!r.ok){msg('cr','err',d.detail||JSON.stringify(d));return;}
     renderResult(d);addHist(d.predicted_smell,d.confidence);
@@ -510,6 +531,7 @@ function renderResult(d){
   }
 
   document.getElementById('cr').innerHTML=`<div class="rbox">
+    ${d.diagnostic_warning?'<div class="msg info">Offline diagnostic — saved training reference; not current-session calibration.</div>':''}
     <div class="rlbl ${hi?'':'lo'}">${d.predicted_smell}</div>
     <div class="rconf">Confidence: <strong>${(conf*100).toFixed(1)}%</strong>${!hi?' &mdash; low confidence, consider re-testing':''}</div>
     ${oodHtml}

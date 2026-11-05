@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from copy import copy
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -159,6 +160,27 @@ def _require_live_baseline(clf, frame=None) -> None:
         raise HTTPException(status_code=409, detail=error)
 
 
+def _training_reference_view(classifier):
+    """Isolate diagnostic R0 without copying fitted forests or mutating live folds.
+
+    Inference only transforms fresh frames with fitted scalers. Its sole
+    classifier-state mutation is calibration-baseline synchronization, so copy
+    each worker and wrapper that synchronization can reach.
+    """
+    view = copy(classifier)
+    view.sensor_baseline_ = dict(getattr(classifier, "_original_baseline_", {}) or {})
+    view.live_baseline_captured_ = False
+    view.live_baseline_context_ = None
+    model = getattr(classifier, "model", None)
+    if getattr(model, "accepts_raw_features", False):
+        view.model = copy(model)
+        view.model.folds = [
+            (_training_reference_view(worker), calibrator)
+            for worker, calibrator in model.folds
+        ]
+    return view
+
+
 @router.get("/class_examples")
 async def class_examples() -> JSONResponse:
     """Representative sensor vector per known class — powers the UI's dynamic
@@ -260,7 +282,7 @@ async def classify_smell(sensor_data: SensorData) -> Dict[str, Any]:
 
 @router.post("/test_console")
 async def test_console_input(data: ConsoleSensorData) -> Dict[str, Any]:
-    """Comma-separated 22 values → prediction. Ergonomic for curl/console testing."""
+    """Manual prediction with an explicit offline training or live reference."""
     clf = state.require_fitted_classifier()
 
     try:
@@ -305,6 +327,34 @@ async def test_console_input(data: ConsoleSensorData) -> Dict[str, Any]:
         # private DataFrame, then response construction indexed the original
         # dict and raised KeyError("T") after prediction had succeeded.
         sensor_dict.update(ENV_DEFAULTS)
+
+    reference = data.baseline_reference
+    warning = None
+    if reference == "training":
+        clf = _training_reference_view(clf)
+        warning = (
+            "Offline diagnostic using the saved training reference, not the current "
+            "sensor session. This does not validate live baseline calibration."
+        )
+    else:
+        mode = getattr(getattr(clf, "config", None), "baseline_mode", "none") or "none"
+        if mode != "none" and (not data.acquisition or not data.session_id):
+            raise HTTPException(
+                status_code=409,
+                detail="Live-reference manual prediction requires acquisition metadata and session_id for a baseline-relative model.",
+            )
+        unit_error = prediction_unit_error(clf, data.acquisition)
+        if unit_error:
+            raise HTTPException(status_code=409, detail=unit_error)
+        declared = normalize_resistance_unit((data.acquisition or {}).get("resistance_unit"))
+        if declared and incoming_unit and declared != incoming_unit:
+            raise HTTPException(status_code=409, detail="Entered resistance units do not match live acquisition metadata.")
+        sample_error = resistance_sample_error(sensor_dict, data.acquisition)
+        if sample_error:
+            raise HTTPException(status_code=400, detail=sample_error)
+        baseline_error = live_baseline_error(clf, data.acquisition, data.session_id)
+        if baseline_error:
+            raise HTTPException(status_code=409, detail=baseline_error)
 
     # Raw dict → predict; predict() re-runs process_sensor_data internally.
     prediction = clf.predict(sensor_dict)[0]
@@ -352,6 +402,8 @@ async def test_console_input(data: ConsoleSensorData) -> Dict[str, Any]:
         "available_classes": clf.classes_.tolist(),
         "feature_info": {"total_features": 22, "resistance_sensors": 17, "environmental_sensors": 5},
         "ood": ood_payload,
+        "baseline_reference": reference,
+        "diagnostic_warning": warning,
     }
 
 
