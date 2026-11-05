@@ -1,7 +1,7 @@
 # enose/client — Client commands and options
 
-Reference for **3.3.0 plus the working-tree menu-1 baseline fix**. The published
-3.3.0 wheel does not include that fix. The hardware/API client runs separately from the
+Reference for **3.3.0 plus the current source client improvements**. The published
+3.3.0 wheel does not include the new baseline/prediction/deployment controls. The hardware/API client runs separately from the
 server; it needs neither Torch, Florence weights nor a GPU. Install it using
 [Client quickstart](../../docs/CLIENT_QUICKSTART.md) or the
 [Windows wheel guide](../../docs/CLIENT_WINDOWS_INSTALL.md).
@@ -10,6 +10,10 @@ server; it needs neither Torch, Florence weights nor a GPU. Install it using
 `python scripts/run_client.py` use the same parser. Wheel-only installations
 have no repository `scripts/` directory. Run `enose-client --help` to check
 which options your installed version supports.
+
+Update the server source too: older servers may ignore `baseline_reference` or
+omit `baseline_context`. The version banner is still 3.3.0, so verify the new
+flags and response fields rather than relying on that banner alone.
 
 ## Choose an acquisition source
 
@@ -146,9 +150,15 @@ firmware documents no host-loss watchdog. See
 | `--live-window SECONDS` | `60.0` | Local plot rolling window |
 | `--live-baseline` | off | Subtract initial baseline **on local plot only**; does not set server clean-air baseline |
 | `--live-classify` | off | Request predictions for published samples |
+| `--prediction-mode {row,fast-window,stable-window}` | omitted | Explicit selection enables prediction; legacy `--live-classify` selects row mode |
+| `--prediction-window SECONDS` | fast `15`; stable `60` | Aggregation window: fast >3 and <=120 s; stable >5 and <=300 s; unrelated to plot `--live-window` |
+| `--prediction-interval SECONDS` | row: each published sample; windows: `1` | Finite request interval; row permits `0`, windows require >0; not the acquisition or MCU rate |
+| `--baseline-policy {auto,require-existing}` | `auto` | For relative models, prompt for verified air when needed, or require an already matching capture without prompting |
+| `--baseline-seconds SECONDS` | `60` | Clean-air capture duration, range `10`–`300`; does not change analyte `--time` |
+| `--prediction-output PATH` | omitted | New CSV for prediction results; refuses to overwrite an existing file |
 | `--live-label LABEL` | omitted | Operator session tag; does not automatically train the model |
 | `--live-http-timeout SECONDS` | `2.0` | Live request deadline, separate from vision deadlines |
-| `--headless` | off | No local plot; stream to browser. Agg also selects headless behavior |
+| `--headless` | off | No local plot; print predictions/errors and publish to server. Agg also selects headless behavior |
 | `--prediction-confirmations N` | `2` | Consecutive matching network predictions before local confirmation; adds delay |
 | `--record-session PATH` | omitted | Save canonical readings to NPZ with live mode or menu 8 |
 
@@ -156,17 +166,51 @@ Local acquisition/recording runs before HTTP. A bounded latest-sample queue
 prevents slow HTTP from blocking it; skipped network frames remain locally
 without predictions. This does not guarantee recording every MCU frame.
 NPZ includes units/acquisition metadata, network latency, candidate predictions
-and confirmation flags. Graceful exit saves it; forced termination may not.
+and confirmation flags. New optional arrays include `prediction_mode`,
+`prediction_errors`, `provisional` and `measurement_latency_seconds`.
+Graceful shutdown cancels queued predictions; an in-flight HTTP request may
+outlive its bounded join. Its callbacks are detached before CSV closure and
+session finalization; this does not kill a server-side request. Graceful exit
+saves the session; forced termination may not.
 
 ```bash
 enose-client --port_enose /dev/ttyACM0 --live --headless --live-classify --record-session outputs/session-01.npz --server http://SERVER:8016
 ```
 
-Standalone Live inference with baseline-relative models needs
-**Live → Set clean-air baseline** first. Updated menu 1 instead captures clean
-air locally within its own full training cycle, as described below. The baseline binds to board/configuration,
-connection segment and publisher session. Recapture after these change or the
-server restarts. Local `--live-baseline` is unrelated.
+Baseline capture and prediction windows are independent. `row` classifies one
+reading; `fast-window` aggregates short bins and can report provisional results;
+`stable-window` rejects transitioning data and classifies a stable median. All
+three use the active model's saved baseline representation. A model trained with
+`none` skips clean-air capture; there is no inference-only no-baseline switch.
+`two_stage` requires `logratio`.
+
+For relative models, menu 3 and Live reuse only a matching current baseline;
+otherwise default policy `auto` asks for verified clean air before capture.
+`require-existing` never prompts and does not bypass missing-baseline errors.
+It applies to the current running client's session; restarting the client
+creates a new session, so a capture from another process cannot satisfy it.
+Menu 1 with default `auto` deliberately requests fresh air for each relative-model
+cycle; `require-existing` instead validates/reuses a matching capture without
+prompting and stops if none exists. Menu 14
+captures air explicitly; menu 15 checks recovery. The binding includes board,
+critical configuration, connection segment and client session. If it changes
+during Live, stop streaming, use menu 14, then restart Live in the same process.
+The client never guesses that early measurements are air. Local
+`--live-baseline` remains unrelated plot subtraction.
+
+Windows PowerShell, updated checkout with its client environment activated:
+
+```powershell
+# Individual readings; none models skip air, relative models prompt when needed
+uv run --active --no-project python -m enose.client.main --port_enose COM3 --server http://SERVER:8016 --heater-control external --live --headless --prediction-mode row --prediction-confirmations 1 --prediction-output ".\predictions-row.csv"
+
+# Short aggregation; provisional output is not a stable-response guarantee
+uv run --active --no-project python -m enose.client.main --port_enose COM3 --server http://SERVER:8016 --heater-control external --live --headless --prediction-mode fast-window --prediction-window 15 --prediction-interval 1
+```
+
+Headless mode prints prediction/status updates. Local acquisition precedes HTTP;
+row mode does not promise a prediction for every MCU frame. For a saved CSV,
+use the every-row diagnostic workflow below rather than timed sensor replay.
 
 ## Menu and browser equivalents
 
@@ -177,10 +221,10 @@ for remote CSV/manual/model functions when no hardware is connected.
 |---|---|---|
 | 1 | Full vision + smell training cycle; integrated clean-air capture for relative models | Fitted active model, compatible units, camera + sensor or simulation; Florence required; not browser CSV training |
 | 2 | Vision only | Camera; Florence required |
-| 3 | Current smell | Classify for manual values; Live for streamed samples |
+| 3 | Current smell | Selected row/fast/stable mode with shared baseline handling |
 | 4 | Model information | Model Info |
-| 5 | CSV learning | Train; both default to staging, historical merge remains default |
-| 6 | Manual input (historical “22-feature” menu name) | Classify accepts 17 or 22 values |
+| 5 | CSV preview and learning | Train; extraction settings, annotations, staging and historical merge |
+| 6 | Manual 17/22-value input | Explicit saved-training diagnostic or guarded live reference, like Classify |
 | 7 | Visualizations and analysis | Metrics/drift in UI; full plot generation via API |
 | 8 | Live stream | Live displays it; browser cannot open client USB ports |
 | 9 | Reclassify recorded NPZ | Packaged replay; no browser NPZ upload |
@@ -188,35 +232,72 @@ for remote CSV/manual/model functions when no hardware is connected.
 | 11 | Start monitored PCB PI heating | Explicit local confirmation; no HTTP/browser enable control |
 | 12 | Stop heater and verify zero duty | Local CLI/plot only; browser heater diagnostics are read-only |
 | 13 | Preflight / optional JSON report | Browser downloads server/live diagnostics, not local serial preflight |
+| 14 | Capture clean-air baseline | Live → Set clean-air baseline; local capture needs no browser |
+| 15 | Check recovery | Live recovery check using current binding |
+| 16 | Prediction mode and options | Select row/fast/stable, aggregation duration and request interval |
+| 17 | Model management | List/evaluate candidates, explicitly promote or restore a rollback snapshot |
+| 18 | Every-row offline CSV predictions | Saved-training diagnostic; writes each source row or its error |
+| 19 | Server diagnostics | Read-only health/model/live-buffer/drift reports |
 | 0 | Exit with cleanup | Closing browser does not stop client/heater |
 
-Menu 5's default target is `Gas name`; explicitly enter `smell_label` for the
-canonical examples. There is no client-menu candidate promotion action or
-separate baseline menu. For a client-only initial pipeline test, the documented
-baseline-`none` recipe remains available.
+Menu 5 defaults to `smell_label`. It previews the exact upload/extraction
+settings before asking permission to fit. Historical merging and candidate
+staging default on; promotion is a separate menu-17 action. For a client-only
+initial pipeline test, the documented baseline-`none` recipe remains available.
 
 In the updated source client, menu 1 checks the active fitted model and unit
 compatibility before taking a photo. Relative modes (`delta`, `ratio`,
-`logratio`) then require explicit verified-clean-air confirmation and a separate
-60-second stable capture before analyte recording. The client applies it to the
+`logratio`) with default `auto` require verified-clean-air confirmation and a separate
+stable capture (`--baseline-seconds`, default 60) before analyte recording. The client applies it to the
 server with the same acquisition/session identity and proceeds only when
 `applied: true`. Failed capture or observed identity changes stop learning.
-Mode `none` explicitly skips this step. No new CLI flag or heater command is
-introduced. See [the complete baseline procedure](../../docs/CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
+Mode `none` explicitly skips this step. Heater controls are unchanged.
+See [the complete baseline procedure](../../docs/CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
 Local `--live-baseline` never substitutes for a server baseline. The published
 3.3.0 wheel still requires the older API/UI baseline workflow.
 
-Browser Train also supports extraction preview, row annotations, recording
-date/identity and plateau parameters. Model Info supports paired independent
-comparison, promotion and rollback. Not all of these are CLI flags. Direct API
+Menu 5 and browser Train support extraction preview, row annotations, recording
+date/identity and plateau parameters. Menu 17 and Model Info support paired
+independent comparison, promotion and rollback. Direct API
 training defaults to immediate update for compatibility; staging is separate
 from history merging. See the
 [training workflow](../../docs/PCB_ACQUISITION.md#preview-annotation-evaluation-and-deployment).
 
+## Offline every-row CSV diagnostics
+
+These commands open no sensor, camera or heater. They still need the server's
+active fitted model. They classify each source row against its **saved training
+reference**, not any active live baseline, and never train or promote a model.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--predict-csv PATH` | omitted | Predict every source CSV row, then exit |
+| `--csv-target-column NAME` | `smell_label` | Optional ground-truth column for right/wrong and confusion counts |
+| `--recording-date YYYY-MM-DD` | omitted | Acquisition date for supplier time-only CSVs |
+
+```powershell
+uv run --active --no-project python -m enose.client.main --server http://SERVER:8016 --predict-csv ".\pcb-labelled.csv" --resistance-unit ohm --csv-target-column smell_label --prediction-output ".\pcb-predictions.csv"
+```
+
+Use a new output filename. Canonical annotated rows retain their declared units;
+the unit option supplies verified units for otherwise unannotated rows and
+selects supplier-output conversion. It does not repair incorrect annotations.
+Rejected/faulted source rows remain explicit errors in the output, not dropped
+successful predictions. The terminal reports successful right/wrong counts and
+truth-to-prediction mistakes when labels exist; errors are reported separately.
+Results on training data are diagnostics, not independent validation.
+
+Manual UI Classify and client menu 6 default to this same offline diagnostic
+reference. Their live-reference selection requires the current acquisition and
+session binding for a relative model; it never silently borrows another board's
+air reference. Baseline mode `none` needs no air reference in either mode.
+
 ## Two kinds of replay
 
 `--sensor-backend replay --sensor-csv PATH` streams supplier Rs CSV as a sensor.
-NPZ replay reclassifies canonical stored values without unit conversion:
+NPZ replay reclassifies canonical stored values without unit conversion,
+forwarding their saved units to `/smell/test_console` with explicit
+`baseline_reference=training`:
 
 ```bash
 python -m enose.client.replay outputs/session-01.npz --server http://SERVER:8016 --rate 10 --limit 500
@@ -225,6 +306,12 @@ python -m enose.client.replay outputs/session-01.npz --server http://SERVER:8016
 NPZ options: positional `path`, `--server`, `--rate` (10 Hz; 0 = no throttling),
 `--limit` (0 = all), `--timeout` (5 s), `--quiet`. Menu 9 and checkout wrapper
 `scripts/replay.py` use this packaged implementation.
+This is an offline diagnostic against the current model's saved training
+reference. Replay neither reuses a recorded clean-air baseline nor borrows,
+invalidates or modifies the active live baseline. Results may differ from the
+original recorded live predictions, which used their session's reference and
+possibly a different model or prediction mode. Comparing them is not an
+independent accuracy estimate.
 
 ## Modules
 

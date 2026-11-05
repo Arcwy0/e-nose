@@ -1,6 +1,6 @@
 # Testing Guide — from Docker to the Robot Dog
 
-## Current 3.3.0 checks before field testing
+## Current source checks before field testing
 
 Use [SETUP.md](SETUP.md) for installation and
 [CLIENT_QUICKSTART.md](CLIENT_QUICKSTART.md) for current commands. This guide
@@ -38,6 +38,36 @@ For an explicitly CPU-isolated container, use `--runtime runc`,
 `NVIDIA_VISIBLE_DEVICES=void`, `CUDA_VISIBLE_DEVICES=`, no GPU/device mounts,
 and no USB/robot access. Omitting `--gpus` alone may leave GPUs visible through
 the host's default NVIDIA runtime. Never mix live deployment files with test output.
+
+### Prediction/reference acceptance cases
+
+| Case | Expected result |
+|---|---|
+| Row / fast-window / stable-window with `none` | All paths predict without air capture; window readiness/stability gates still apply |
+| Same modes with `logratio` | Verified same-session air is required; changing board/config/segment/session or restarting the server invalidates it |
+| `require-existing` | Reuse only the exact current binding; never prompt or bypass a missing capture |
+| First PCB frame / no environmental UART | Bootstrap metadata cannot cause a false context change; all R channels remain validated |
+| Manual saved-training reference | Results remain unchanged when another live baseline is captured; active state is not modified |
+| Manual live reference | Context/unit checks match hardware inference; relative models reject missing/mismatched air |
+| Menu-5 preview / fit | Identical payload; no fit without confirmation; merge/staging default on |
+| Every-row CSV diagnostics | Preserve source-record order, truth labels and blank/fault/malformed rows as explicit errors; refuse overwrite |
+| NPZ recording/replay | Connect an initially empty recorder; support R-only input, per-row errors and saved-training-reference replay |
+| Slow network / shutdown | Raw capture remains independent; pending work is explicitly cancelled and late callbacks cannot write finalized output |
+
+The current source qualification passed **160 tests** in an isolated CPU Docker
+container. Real loopback HTTP exercised all three modes with `none` and
+`logratio`; command-level tests exercised supplier replay, CSV/NPZ recording,
+every-row CSV diagnostics and NPZ replay without altering a live baseline.
+Window collection used real host time; baseline qualification used synthetic
+readings with a virtual capture clock. Client imports were also checked with
+Torch, sklearn, imblearn, xgboost, transformers and FastAPI unavailable.
+
+These are software/data-integrity checks, not a fresh chemical-recognition
+benchmark, native Windows/GUI qualification or physical USB/heater validation.
+The published 3.3.0 wheel does not contain the latest source changes. The
+focused integrity tests are in `tests/test_client_baseline_pipeline.py`,
+`tests/test_live_prediction_integrity.py`, `tests/test_client_management_integrity.py`
+and `tests/test_manual_reference_integrity.py`.
 
 This guide walks through every check that's actually possible *with what the codebase currently implements*. Stages skipped: anything that depends on Jetson-side ROS2 adapters (`enose.robot.ros2.*` is still a skeleton; see [`NEXT_STEPS.md`](NEXT_STEPS.md) §3) and Idea-2 plume tracing.
 

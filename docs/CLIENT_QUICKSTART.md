@@ -13,9 +13,9 @@ are documented in the client README.
 [Client-only training and CSV format](CLIENT_TRAINING.md). It gives the exact
 menu-5 answers, required unit/label columns, examples and the return to menu 1.
 
-**Source-client baseline fix:** updated menu 1 captures clean air directly for
-relative models, without the browser. The published 3.3.0 wheel does not yet
-include this change; see the [full procedure](CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
+**Updated source required:** the published 3.3.0 wheel does not include the new
+shared baseline handling, row/window selection or client deployment controls.
+Use an updated checkout for these features; see the [full procedure](CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
 
 ## Browser only — no installation
 
@@ -23,7 +23,7 @@ Open `http://SERVER:8016/ui`.
 
 | Tab | Current workflow |
 |---|---|
-| Classify | Paste 17 or 22 values; declare units matching the model |
+| Classify | Paste 17 or 22 values, declare matching units, explicitly choose saved-training diagnostic or live reference |
 | Train | Upload/preview CSV, verify labels and retained windows, train a staged candidate |
 | Live | View samples published by a client, acquisition/heater diagnostics, capture clean-air baseline, run fast/stable predictions |
 | Model Info | Inspect classes and validation warnings; compare candidate and active model on independent data, promote or roll back |
@@ -149,12 +149,43 @@ recorded before HTTP. Slow network inference may skip published frames without
 blocking local capture. `--live-http-timeout 2` sets its separate deadline;
 `--prediction-confirmations 2` requires repeated local labels.
 
-For standalone Live inference with a baseline-relative model, first stream stable clean air, then click
-**Live → Set clean-air baseline**. Recapture after reconnect, board/configuration
-or session changes, model reload or server restart. `--live-baseline` only
+For standalone Live inference, default `--baseline-policy auto` prompts for
+verified recovered clean air when the relative model needs a new capture.
+Menu 14 captures explicitly; menu 15 checks recovery. Mode `none` skips capture.
+`--baseline-policy require-existing` never prompts and never bypasses a missing
+baseline. Recapture after reconnect, board/configuration or session changes,
+model reload or server restart. If invalidated during Live, stop streaming,
+capture with menu 14 and restart Live in the same process. `--live-baseline` only
 changes the local plot and cannot substitute for this step. Fast predictions
 are provisional; stable windows and independent sessions are the evaluation
 path. Stop with Ctrl+C and allow cleanup/NPZ saving to finish.
+
+### Row or window predictions without the browser
+
+Windows PowerShell, updated checkout with its client environment activated:
+
+```powershell
+uv run --active --no-project python -m enose.client.main --port_enose COM3 --server http://SERVER:8016 --heater-control external --live --headless --prediction-mode row --prediction-confirmations 1 --prediction-output ".\rows-new.csv"
+
+uv run --active --no-project python -m enose.client.main --port_enose COM3 --server http://SERVER:8016 --heater-control external --live --headless --prediction-mode fast-window --prediction-window 15 --prediction-interval 1
+```
+
+Use `stable-window` for stability-gated medians (default 60 seconds). Menu 16
+changes modes/options interactively. The prediction window does not change
+`--live-window` (plot history) or the MCU sampling rate. Live row mode may skip
+HTTP predictions under load; it is not a guarantee to predict every recorded row.
+
+For every-row saved-data diagnostics, without sensor/camera/heater:
+
+```powershell
+uv run --active --no-project python -m enose.client.main --server http://SERVER:8016 --predict-csv ".\pcb-labelled.csv" --resistance-unit ohm --csv-target-column smell_label --prediction-output ".\csv-predictions-new.csv"
+```
+
+This uses the saved training reference, independent of live baseline captures.
+It preserves rejected source rows as output errors, refuses output overwrite,
+and reports right/wrong and confusion counts when labels exist. It does not train.
+Client menu 6 and browser Classify expose the same explicit reference choice;
+relative-model live references enforce matching acquisition/session metadata.
 
 ## Camera workflows and CPU VLM deadlines
 
@@ -173,10 +204,11 @@ cannot be established from appearance alone.
 
 Updated source menu 1 first checks that the active model is fitted and its units
 match the sensor. After photo/detection, relative modes (`delta`, `ratio`,
-`logratio`) ask for verified, recovered, stable clean air and collect a separate
+`logratio`) with default `auto` ask for verified, recovered, stable clean air and collect a separate
 60-second baseline. Only an accepted server baseline permits analyte recording
 and learning. Mode `none` explicitly skips the air step. `--time`/`--samples`
-apply to analyte recording, not baseline duration. This does not alter heating
+apply to analyte recording, not baseline duration (`--baseline-seconds`, default 60,
+range 10–300). This does not alter heating
 controls. See [the capture steps and rejection conditions](CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
 
 ## Replay without hardware
@@ -187,7 +219,8 @@ Supplier **Rs-mode CSV**, streamed at recorded cadence:
 enose-client --sensor-backend replay --sensor-csv /path/to/recording.csv --live --headless --server http://SERVER:8016
 ```
 
-Saved **NPZ**, reclassified against the current model without unit conversion:
+Saved **NPZ**, diagnosed against the current model's saved training reference
+without unit conversion:
 
 ```bash
 python -m enose.client.replay outputs/session-01.npz --server http://SERVER:8016 --rate 10 --limit 500
@@ -197,6 +230,13 @@ Menu 9 also replays NPZ. Neither replay mode actuates hardware. Unlabelled
 supplier CSV supports viewing/replay, but training needs verified labels or
 explicit source-row annotations.
 
+NPZ diagnostics forward saved units and explicitly use the training reference;
+they never reuse the recorded baseline or borrow, invalidate or modify the
+current live baseline. Predictions may differ from recorded live predictions
+because reference, model or prediction mode differs. This comparison is not
+independent accuracy. New session files optionally retain prediction mode,
+errors, provisional status and measurement-to-result latency.
+
 ## CSV training and deployment
 
 ### Through the client script, without the browser
@@ -204,7 +244,9 @@ explicit source-row annotations.
 Select **menu 5**. Read [the complete client procedure](CLIENT_TRAINING.md#5-client-only-first-model--unverified-unit-recovery)
 before the first new-PCB fit: canonical R1–R17 CSVs need a verified
 `resistance_unit` column on every row and at least two usable classes. Default
-target `Gas name` must be changed to `smell_label` if that is your header.
+target is now `smell_label`; select your exact source header.
+Menu 5 accepts date/session/recording identity, source-row annotations and
+plateau parameters, previews the exact request, then requires confirmation to fit.
 
 For backed-up, incompatible-history recovery, answer **`n` to merge history**
 and **`n` to candidate staging**. These respectively select this CSV only and
@@ -217,6 +259,9 @@ Then check active classes with menu 4 and run menu 1 using actual hardware on
 the same server URL. No client model path or browser promotion is needed with
 immediate activation. A fresh one-smell menu-1 capture cannot bootstrap the
 model; failed first batches are not accumulated server-side.
+For staged candidates, menu 17 lists candidates, compares independent CSV data,
+promotes explicitly, or restores the model/history pair from a rollback snapshot.
+Overrides for missing evidence or measured regression are explicit and default off.
 
 ### Through the browser (optional alternative)
 
@@ -270,7 +315,7 @@ native client, not assume COM ports appear inside Linux Docker.
 | `scripts/...` missing | Wheel-only install: use `enose-client` or packaged replay module |
 | Heater `OFF UNVERIFIED` | Inspect hardware safely; never assume off from client exit alone |
 
-Menu 0–13 and every startup flag are listed in the
+Menu 0–19 and every startup flag are listed in the
 [client reference](../enose/client/README.md). Setup/recovery details are in
 [SETUP.md](SETUP.md), [PCB_ACQUISITION.md](PCB_ACQUISITION.md), and
 [CHEMIST_GUIDE.md](CHEMIST_GUIDE.md).

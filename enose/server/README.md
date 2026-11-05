@@ -1,5 +1,11 @@
 # enose/server — FastAPI Server
 
+Current source adds explicit manual prediction references and shared client
+row/window workflows beyond the published 3.3.0 wheel. Update **both** server
+and client source; an older server may ignore the new request fields. See the
+[integration guide](../../docs/SERVER_CLIENT_GUIDE.md) and
+[complete client reference](../client/README.md#complete-cli-reference).
+
 ## Starting the server
 
 Install the full shared lock from the repository root (Python 3.10–3.12):
@@ -67,7 +73,7 @@ server/
 ├── schemas.py       — Pydantic request models
 └── routes/
     ├── health.py    — GET /  /health  /smell/model_info
-    ├── smell.py     — POST /smell/classify (now with OOD)  /smell/test_console  /smell/debug_input
+    ├── smell.py     — row/manual inference, clean-air baseline, fast/stable windows and recovery
     ├── training.py  — POST /smell/preview_csv  /smell/online_learning  /smell/learn_from_csv  /training_pipeline
     ├── models.py    — candidate listing, independent paired evaluation, promotion and rollback
     ├── vision.py    — serialized Florence inference in a threadpool
@@ -171,9 +177,19 @@ See [`docs/SERVER_CLIENT_GUIDE.md`](../../docs/SERVER_CLIENT_GUIDE.md) for the c
 | Schema | Used by | Fields |
 |---|---|---|
 | `SensorData` | `/smell/classify` | R1–R17, optional environmental defaults, optional `acquisition` and `session_id` |
-| `ConsoleSensorData` | `/smell/test_console` | `values` (17 or 22 comma-separated numbers), `resistance_unit` required for verified-unit models |
+| `ConsoleSensorData` | `/smell/test_console` | `values` (17/22), verified units, `baseline_reference` (`training`/`live`), optional acquisition/session |
+| `BaselineData` | `/smell/baseline` | Clean-air `sensor_data`, optional `ema`, acquisition identity and client session |
 | `OnlineLearningData` | `/smell/online_learning` | `sensor_data`, `labels`, optional acquisition/session/provenance |
 | `CSVLearningData` | `/smell/preview_csv`, `/smell/learn_from_csv` | CSV, label/units, profile/baseline, history/staging policy, plateau options, date/recording/session identity, row annotations |
+
+`/smell/model_info` now includes `baseline_context`. Live push returns the full
+class `probabilities` map; live stats optionally filters `session_id`.
+Manual reference defaults to `training`: it uses an isolated saved reference,
+not the active physical session's baseline. Selecting `live` for a relative
+model requires matching acquisition/session metadata and captured clean air.
+Both choices retain unit validation. The response labels the reference and
+returns a diagnostic warning for offline input. See the
+[reference contract](../../docs/SERVER_CLIENT_GUIDE.md#manual-prediction-reference-contract).
 
 The browser/menu use plateau/logratio/no-augmentation/staging defaults; direct
 API defaults remain raw/no-baseline/augmentation/immediate update. Merging

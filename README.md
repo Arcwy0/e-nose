@@ -230,19 +230,46 @@ workflow and independent-session benchmark.
 
 **Full-cycle clean air (updated source client):** menu 1 checks active-model
 readiness and units before taking a photo. After detection, relative models
-(`delta`, `ratio`, `logratio`) ask for verified, recovered clean air at stable
+(`delta`, `ratio`, `logratio`) with default `auto` ask for verified, recovered clean air at stable
 operating temperature and collect a separate 60-second baseline before the
 analyte. Learning proceeds only after the server accepts it; mode `none` skips
 this step. No browser or manual HTTP request is needed. See
 [the client-only procedure](docs/CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
-This source fix is not in the published **3.3.0 wheel**. Standalone Live inference
-still uses its existing server-baseline workflow; `--live-baseline` is plot-only.
+The current source also shares baseline handling across menu 3 and Live, adds
+menu 14 for capture and menu 15 for recovery, and skips capture for `none` models.
+`--baseline-policy auto` prompts for verified air when needed; `require-existing`
+never prompts and does not bypass calibration. These improvements are not in the
+published **3.3.0 wheel**. `--live-baseline` remains plot-only.
+For menu 1, `require-existing` reuses a matching current-session baseline instead
+of requesting the default fresh capture; capture first with menu 14 if needed.
+
+**Prediction modes (updated source):** `--prediction-mode row`, `fast-window`
+or `stable-window` selects individual readings, short provisional aggregation,
+or stability-gated medians. `--prediction-window` is independent of the plot's
+`--live-window`. Menu 16 changes these controls; menu 17 handles candidate
+evaluation/promotion/rollback, menu 18 predicts every CSV row, and menu 19 shows
+diagnostics. Menu 5 previews extraction/annotations before fitting and retains
+historical merging by default.
+
+Windows PowerShell, updated checkout with its client environment activated:
+
+```powershell
+uv run --active --no-project python -m enose.client.main --port_enose COM3 --server http://SERVER:8016 --heater-control external --live --headless --prediction-mode row --baseline-policy auto --prediction-confirmations 1
+
+uv run --active --no-project python -m enose.client.main --server http://SERVER:8016 --predict-csv ".\pcb-labelled.csv" --resistance-unit ohm --prediction-output ".\predictions-new.csv"
+```
+
+CSV diagnostics open no sensor/camera/heater and use the saved training reference,
+not a current live baseline. Every source row produces a result or explicit error;
+existing output files are never overwritten. Manual UI Classify and client menu 6
+offer that same labelled diagnostic reference or explicitly guarded live reference.
+See [all flags and menu controls](enose/client/README.md#complete-cli-reference).
 
 ## Live streaming, drift, and replay
 
 * **Client — live dashboard:** run the client with `--live` (or pick menu
   option 8) to open a matplotlib window and publish latest samples to the UI.
-  Add `--headless` for browser-only display. Local recording precedes HTTP;
+  Add `--headless` for terminal predictions/server publication without a local plot. Local recording precedes HTTP;
   slow network inference may skip published frames without blocking capture.
   ```bash
   python scripts/run_client.py --offline --live --live-classify \

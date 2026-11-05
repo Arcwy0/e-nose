@@ -1,8 +1,13 @@
 # E-Nose — Repository Overview
 
 A map of what lives in this repo, what each part does, how to run it, and the
-known limitations. Current operational reference: **3.3.0**. Written for the
+known limitations. Current operational reference: **3.3.0 plus current source**. Written for the
 robotic-olfaction stack (electronic nose + Unitree Go-1 + Florence-2 VLM).
+
+The current source adds shared baseline handling, row/fast/stable prediction
+modes, offline diagnostic references and client training/deployment controls.
+These are not in the published 3.3.0 wheel. Update server and client together;
+see [all flags and menus](../enose/client/README.md#complete-cli-reference).
 
 For deeper docs see: [`SETUP.md`](SETUP.md), [`SERVER_CLIENT_GUIDE.md`](SERVER_CLIENT_GUIDE.md),
 [`CLIENT_QUICKSTART.md`](CLIENT_QUICKSTART.md), [`CHEMIST_GUIDE.md`](CHEMIST_GUIDE.md),
@@ -53,7 +58,7 @@ robot/policy.py (Idea-1 FSM) ─────────────────
 |---|---|---|
 | `enose/config.py` | Central constants: sensor names, feature order (`ALL_SENSORS`), model/data paths, defaults | — |
 | `enose/server/` | FastAPI app, request/response schemas, state, model persistence glue, routes | `app.py`, `state.py`, `schemas.py`, `model_loader.py`, `routes/` |
-| `enose/client/` | Interactive client: sensor I/O, camera, REST wrapper, live streaming, pipeline | `api.py`, `live.py`, `sensors.py`, `webcam.py`, `pipeline.py`, `session.py`, `main.py` |
+| `enose/client/` | Sensor I/O, shared baseline, row/window inference, training/deployment, replay/export | `api.py`, `baseline.py`, `controls.py`, `predictions.py`, `live.py`, `sensors.py`, `webcam.py`, `pipeline.py`, `session.py`, `main.py` |
 | `enose/classifier/` | Smell classifiers + preprocessing + persistence + OOD | `balanced_rf.py`, `xgb_tabular.py`, `preprocessing.py`, `persistence.py` |
 | `enose/vision/` | Florence-2 loading + inference + GPU detection | `florence.py`, `gpu.py` |
 | `enose/visualization/` | Matplotlib plots (confusion matrix, feature importance, data quality) | — |
@@ -87,10 +92,15 @@ robot/policy.py (Idea-1 FSM) ─────────────────
 | `/`, `/health` | GET | Status / liveness; VLM & classifier load state, backend name |
 | `/smell/model_info` | GET | Full model metadata (classes, confusion matrix, metrics, distribution). **No-store.** |
 | `/smell/class_examples` | GET | Per-class representative vectors for the UI's dynamic "Try" buttons |
-| `/smell/classify` | POST | Single 22-feature classification + OOD block |
-| `/smell/test_console` | POST | Comma-separated values → prediction (console/UI ergonomic) |
+| `/smell/classify` | POST | Named R1–R17 plus optional env; live acquisition/session guards and OOD block |
+| `/smell/test_console` | POST | 17/22 comma-separated values, declared units, explicit saved-training or live reference |
 | `/smell/debug_input` | POST | OOD diagnostics for one sample |
-| `/smell/learn_from_csv` | POST | Train/retrain from CSV (UI Train tab) |
+| `/smell/preview_csv`, `/smell/learn_from_csv` | POST | Shared CSV extraction preview and training; UI or client menu 5 |
+| `/smell/baseline`, `/smell/baseline/live` | POST | Confirmed air batch or stable live reference with identity binding |
+| `/smell/classify_window`, `/smell/classify_stable` | POST | Fast provisional bins or stability-gated median |
+| `/smell/recovery` | GET | Compare current response with captured air |
+| `/smell/models/candidates` | GET | Candidate listing |
+| `/smell/models/evaluate`, `/smell/models/promote`, `/smell/models/rollback` | POST | Independent paired comparison and explicit deployment changes |
 | `/smell/online_learning` | POST | Incremental commit of a labelled batch (+ optional provenance) |
 | `/training_pipeline` | POST | Vision + smell (detect object then train) |
 | `/smell/provenance` | GET | List autonomous-training commits |
@@ -109,7 +119,7 @@ robot/policy.py (Idea-1 FSM) ─────────────────
 | Script | What it does |
 |---|---|
 | `run_server.py` | Start the FastAPI server (respects `ENOSE_NO_VLM=1`, `ENOSE_CLASSIFIER`) |
-| `run_client.py` | Interactive client (offline sim or real serial hardware; `--live`, `--live-classify`) |
+| `run_client.py` | Same 20-menu source client as `python -m enose.client.main`; explicit row/window modes, CSV diagnostics, model controls |
 | `run_robot_trainer.py` | Idea-1 mission entry point; `--backend sim` (works now) or `ros2` (stubbed) |
 | `sim_run.py` | Standalone end-to-end sim mission using `ScriptedVision` + sim adapters |
 | `sim_targets.json` | Example target list (label, aliases, waypoints, world pose, detection score) |
@@ -147,6 +157,8 @@ Client-only = `pip install -e ".[client]"` in a separate environment.
 Prebuilt client wheel for Windows colleagues: `enose-3.3.0-py3-none-any.whl`
 from [GitHub Releases](https://github.com/Arcwy0/e-nose/releases/latest).
 → see [`CLIENT_WINDOWS_INSTALL.md`](CLIENT_WINDOWS_INSTALL.md).
+That wheel predates the latest prediction/reference controls; use the updated
+checkout/module for those controls until a new wheel is published.
 
 ---
 

@@ -1,8 +1,15 @@
-# Server + client integration guide (3.3.0)
+# Server + client integration guide (3.3.0 plus current source)
 
 The server runs Florence-2 and the smell classifier; the acquisition client
 owns USB, camera and heater monitoring. They communicate over HTTP. A server
 restart cannot switch off a heater attached to another PC.
+
+The prediction/reference controls below require the updated **server and client
+source together**; the published 3.3.0 wheel lacks them. Run the source module
+from the updated checkout to avoid accidentally launching an older installed
+client. The unchanged version banner alone cannot distinguish these builds.
+Check `--help` for `--prediction-mode`; updated model info exposes
+`baseline_context`, and manual predictions return `baseline_reference`.
 
 ## Installation and entry points
 
@@ -113,7 +120,7 @@ RLOW. Both can omit `--port_UART` for resistance-only operation.
 # No serial/heater commands
 enose-client --offline --server http://SERVER:8016
 
-# New PCB with local recording and browser-only display
+# New PCB with local recording and terminal prediction output; no local plot
 enose-client --port_enose /dev/ttyACM0 --live --headless --live-classify --record-session outputs/session-01.npz --server http://SERVER:8016
 
 # Original board, no environmental UART
@@ -152,7 +159,30 @@ PCB `temp_actual_c`, duty and fault flags are diagnostics, never ambient `T`.
 Verified units must match across sample/model/history. Canonical R CSV values
 are not rescaled just because an API unit was selected.
 
-For baseline-relative models:
+Choose prediction mode independently of the model's baseline representation:
+
+| Client prediction mode | Operation | Default requested window |
+|---|---|---|
+| `row` | Predict one published sensor reading | None |
+| `fast-window` | Average probabilities from short median bins; changing responses can be provisional | 15 s |
+| `stable-window` | Reject transitioning windows, then classify a stable median | 60 s |
+
+Use `--prediction-mode` or menu 16. `--prediction-window` controls aggregation;
+`--prediction-interval` controls request cadence. `--live-window` changes only
+the plot. Existing `--live-classify` keeps row behavior. These paths share the
+active classifier; selecting a window mode does not retrain it or change its
+baseline representation. A raw training profile is also not an inference mode.
+
+For a baseline-relative model, the updated client prompts for confirmed clean
+air before menu-3/Live inference when no matching capture exists. Menu 14
+explicitly captures air; menu 15 checks recovery. Default menu 1 captures fresh
+air per cycle. `--baseline-policy require-existing` instead reuses a matching
+capture without prompting or stops. A new client process creates a new session;
+an older process's baseline cannot satisfy this policy. Models trained with
+`baseline_mode=none` skip capture; there is no client inference-only override.
+`--baseline-seconds` changes capture duration, not the prediction window.
+
+The browser alternative for baseline-relative models remains:
 
 1. Stream stable clean air from the actual board/session.
 2. Capture **Live → Set clean-air baseline**; local `--live-baseline` only
@@ -164,6 +194,15 @@ For baseline-relative models:
 Local NPZ saves acquisition/units, network latency and confirmation metadata
 without pickle. `--live-label` tags data but does not train. Reclassify via
 menu 9 or `python -m enose.client.replay session.npz --server http://SERVER:8016`.
+NPZ replay is an offline saved-training-reference diagnostic: it does not borrow
+or invalidate the live baseline. R-only recordings send 17 values; partial or
+invalid recorded inputs are counted as per-row errors. To predict every saved
+CSV record, use `--predict-csv PATH --prediction-output NEW.csv` or menu 18;
+source records remain aligned and rejected records produce explicit errors.
+Live inference instead favors recent readings and may skip network predictions.
+`--prediction-output` and `--headless` provide results without a browser. Queued
+work is cancelled at shutdown; callbacks are detached before CSV/NPZ finalization
+if an in-flight request exceeds its bounded join. This does not kill that request.
 Supplier CSV sensor playback instead uses `--sensor-backend replay --sensor-csv`;
 it never establishes smell labels or measured physical-board identity.
 
@@ -171,8 +210,10 @@ it never establishes smell labels or measured physical-board identity.
 
 For a **client-script-only** first model or unverified-unit recovery, use
 [CLIENT_TRAINING.md](CLIENT_TRAINING.md). It specifies the dataset structure,
-full CSV examples and exact menu-5 responses. This is distinct from the optional
-browser candidate workflow below. There is no model-path argument in the client.
+full CSV examples and exact menu-5 responses. Menu 5 previews the same extraction
+and training payload before fitting; menu 17 exposes candidate evaluation,
+promotion and rollback. The browser workflow below is an alternative interface
+to those server operations. There is no model-path argument in the client.
 
 ### UI/menu defaults versus API defaults
 
@@ -231,10 +272,10 @@ Use the running server's `/docs` for full current request schemas. Selected rout
 |---|---|---|
 | GET | `/`, `/health`, `/smell/model_info` | Version, readiness and model/validation metadata |
 | POST | `/smell/classify` | Named resistance fields, optional env, acquisition metadata and session ID |
-| POST | `/smell/test_console` | 17 or 22 comma-separated values; declare `resistance_unit` for verified-unit models |
+| POST | `/smell/test_console` | 17/22 values, declared units and explicit saved-training or live reference |
 | POST | `/smell/debug_input` | Per-sample diagnostics |
 | POST | `/sensor/live/push` | `sample`, optional `client_t`, `label`, `classify`, `session_id`, `acquisition` |
-| GET | `/sensor/live/recent`, `/sensor/live/stats` | Incremental samples and acquisition/baseline diagnostics |
+| GET | `/sensor/live/recent`, `/sensor/live/stats` | Incremental samples and diagnostics; stats optionally filters `session_id` |
 | DELETE | `/sensor/live/clear` | Clear live ring buffer |
 | POST | `/smell/baseline`, `/smell/baseline/live` | Capture clean-air batch or live baseline with identity binding |
 | POST | `/smell/classify_window`, `/smell/classify_stable` | Provisional fast bins or strict stable median |
@@ -246,6 +287,30 @@ Use the running server's `/docs` for full current request schemas. Selected rout
 | POST | `/smell/models/promote` | `candidate_id`, optional `allow_unevaluated`, `allow_regression` |
 | POST | `/smell/models/rollback` | `snapshot_id` |
 | GET | `/smell/visualize_data`, `/smell/analyze_data`, `/smell/environmental_analysis` | Plots and analysis |
+
+### Manual prediction reference contract
+
+`POST /smell/test_console` accepts these additional fields:
+
+| Field | Meaning |
+|---|---|
+| `baseline_reference` | `training` (default): isolated saved-training-reference diagnostic; `live`: current acquisition/session reference |
+| `resistance_unit` | Actual units of the entered resistances; required for a verified-unit model |
+| `acquisition`, `session_id` | Live-reference context; required for relative models and checked against the captured baseline |
+
+The response includes `baseline_reference` and `diagnostic_warning` alongside
+the existing label/probability fields. Training-reference inference never
+borrows or modifies a live baseline; it is not proof of current calibration.
+For `live`, unit/measurement/context checks apply as for hardware input. A
+`none` model still needs valid, compatible values but not a clean-air capture.
+The UI Classify selector and client menu 6 expose the same choice.
+
+Model info includes the active `baseline_context`. Live push replies include
+the full `probabilities` map plus `predicted`, `confidence` and `top3`, avoiding
+a duplicate request for terminal/CSV output. Pass `session_id` to live window,
+baseline and recovery requests so unrelated streams cannot be combined.
+
+### CSV request example
 
 Example recommended CSV request from Bash (`jq` is an optional shell helper,
 not a Python dependency):

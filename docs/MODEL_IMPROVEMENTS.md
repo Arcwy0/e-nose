@@ -22,6 +22,31 @@ The stable-plateau profile fixes the data side of this problem. It:
 
 The source CSV is never modified.
 
+## Training representation is not prediction mode
+
+Choose the data profile and model representation when fitting; choose prediction
+aggregation when reading the sensor. They are independent settings:
+
+| Setting | Choices | Changes fitting? |
+|---|---|---|
+| Training profile | `raw` for curated rows; `plateau` for timestamped continuous recordings | Yes |
+| Classifier | `balanced_rf`, `xgboost`, experimental `two_stage` | Yes |
+| Baseline representation | `none`, `delta`, `ratio`, `logratio`; `two_stage` forces `logratio` | Yes |
+| Prediction mode | `row`, `fast-window`, `stable-window` | No; each calls the active classifier |
+
+`none` uses absolute resistance and needs no clean-air correction. Relative
+modes use current clean air for individual readings **and** windows. There is
+no safe inference-only switch to remove correction from a relative model.
+`logratio` currently computes `log(1+R)-log(1+R0)` in the declared resistance
+units. Keep units consistent with training. Windowing reduces noise; baseline
+correction references the response to air. Neither repairs incorrect labels,
+proves chemical identity or guarantees cross-day accuracy.
+
+Menu 5 now exposes preview, extraction parameters, verified row annotations,
+recording identity, history merging and staging. Menu 17 handles evaluation,
+promotion and rollback. See [client training](CLIENT_TRAINING.md) for the exact
+first-fit/recovery procedure and [client options](../enose/client/README.md#complete-cli-reference).
+
 ## Recommended UI settings
 
 Open `/ui`, select **Train**, and use:
@@ -76,6 +101,17 @@ confuses ethanol with acetone, so it is not the deployment default.
 
 ## Required live workflow
 
+The updated source client supports this workflow without a browser: menu 3 or
+Live checks the active model and reuses only a matching baseline, otherwise
+`--baseline-policy auto` asks for verified air before capture. Menu 14 explicitly
+captures it; menu 15 checks recovery; menu 16 selects prediction mode/window.
+Default menu 1 captures fresh air each cycle; `require-existing` instead stops
+or reuses an already matching capture without prompting. `none` models skip
+capture. `--baseline-seconds` controls air collection, independently of
+`--prediction-window`, `--prediction-interval` and plot `--live-window`.
+These source improvements are not in the published 3.3.0 wheel; update both
+server and client. The browser alternative remains below.
+
 A baseline-relative model needs a baseline from the **same session**:
 
 1. Put the array in clean air and allow it to recover and stabilize.
@@ -121,6 +157,12 @@ GET  /smell/recovery?window=15&response_threshold=0.12
 
 `POST /smell/baseline` is also available when a client already has a batch of
 clean-air readings. Sending only `R1`–`R17` is supported.
+
+Manual UI/client input and historical CSV/NPZ replay default to an explicitly
+labelled saved-training-reference diagnostic. This path never borrows or
+invalidates the active live baseline. Selecting the live reference instead
+requires matching acquisition/session context for relative models. Diagnostic
+accuracy on training rows is not an independent-session benchmark.
 
 ## Independent benchmark on the supplied recordings
 

@@ -7,9 +7,10 @@ The old standalone `client_server.py` remains a legacy implementation; use the
 package client for the new backend. This workflow is included in release 3.3.0;
 previously published 3.2.2 wheels do not include it.
 
-The newer **working-tree source client** additionally captures clean air inside
-menu 1 for baseline-relative models; the published 3.3.0 wheel does not contain
-that fix. See [client-only baseline capture](CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
+The newer **source client** adds shared baseline capture, row/fast/stable
+prediction selection, CSV preview/diagnostics and candidate-management controls;
+the published 3.3.0 wheel does not contain these improvements.
+See [client-only baseline capture](CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
 
 ## Select acquisition
 
@@ -60,6 +61,13 @@ dependency layer is needed. Custom images that copy source must be rebuilt.
 | `--vision-timeout 30 --scene-timeout 60` | Configurable HTTP deadlines in seconds; raise explicitly for CPU vision |
 | `--headless` | Publish live without a local plot; also selected automatically on Agg |
 | `--live-http-timeout 2 --prediction-confirmations 2` | Network deadline and local consecutive-prediction confirmation |
+| `--prediction-mode row/fast-window/stable-window` | Select individual readings, short provisional aggregation or stability-gated medians |
+| `--prediction-window N --prediction-interval N` | Aggregation duration and request cadence, seconds; unrelated to plot `--live-window` |
+| `--baseline-policy auto/require-existing` | Ask for verified air when a relative model needs it, or never prompt; neither bypasses a required baseline |
+| `--baseline-seconds 60` | Clean-air capture duration, 10–300 seconds |
+| `--prediction-output PATH` | New prediction CSV, refuses overwrite |
+| `--predict-csv PATH --csv-target-column smell_label` | Offline every-row diagnostics, no sensor/camera/heater; optional truth column |
+| `--recording-date YYYY-MM-DD` | Date for supplier time-only offline CSV input |
 
 `--live-classify` requests predictions only when a fitted model with compatible
 verified units is available. `--record-session PATH` saves canonical samples
@@ -213,13 +221,28 @@ identity is provenance, not proof of electrical cross-board equivalence.
 Updated menu 1 checks for an active fitted model and compatible units before
 taking the photo. After detection, relative modes (`delta`, `ratio`, `logratio`)
 require verified clean air, full recovery and stable operating temperature, then
-collect a separate 60-second window. Accepted readings establish the server
+collect a separate window (default 60 seconds) under default policy `auto`. Accepted readings establish the server
 baseline with the same acquisition/client-session identity as the later analyte
 update. Failed capture or observed board/configuration/connection/session changes
 stop learning. Mode `none` explicitly skips capture. The step sends no heating
 commands and does not replace the existing heater safety checks. Standalone
-Live/other-menu inference still uses the existing baseline API/UI workflow;
-`--live-baseline` remains local plot subtraction only.
+Live/menu-3 inference now shares baseline handling. Default `auto` prompts only
+when a relative model lacks a compatible capture; `none` models skip it. Menu 14
+captures explicitly and menu 15 checks recovery. A midstream context change
+does not silently treat current odor as air: stop streaming, recapture and
+restart Live in the same client process. `--live-baseline` remains local plot
+subtraction only. `--baseline-seconds` changes capture duration, not analyte
+recording or the prediction/plot window.
+Menu 1 normally forces fresh air; `require-existing` instead validates/reuses a
+matching baseline and stops if absent, without a capture prompt.
+
+Menu 16 selects row/fast/stable predictions; windows and baseline correction are
+independent. Row mode predicts individual published samples but can skip network
+predictions under load. Menu 18 / `--predict-csv` accounts for every source row
+with a prediction or explicit error using the saved training reference, without
+borrowing or altering the live baseline. UI Classify and menu 6 expose explicit
+training-diagnostic/live-reference choices. Live relative references enforce the
+same acquisition/session guards. Output CSV creation refuses existing files.
 
 The UI defaults to staging candidates without changing active model/history.
 Historical merging is still the default data policy. API `stage_candidate=false`
@@ -230,6 +253,12 @@ overlap is refused; near-duplicate/session independence still requires operator
 confirmation. No automatic accuracy improvement is inferred from different
 training holdouts. Paired comparison uses persisted training baseline fallbacks;
 it does not adapt using the evaluation labels or modify the active live baseline.
+
+These browser operations now have client equivalents: menu 5 previews the exact
+CSV/extraction request, accepts date/identity/row annotations and confirms fitting;
+menu 17 lists/evaluates candidates and explicitly promotes or rolls back. Menu 19
+prints read-only server/model/live/drift diagnostics. History merging remains on
+by default; deployment overrides remain explicit, not evidence of accuracy.
 
 Unestimable group holdout metrics are null with an explicit warning, not a
 row-wise fallback accuracy. Learned preprocessing and probability calibration

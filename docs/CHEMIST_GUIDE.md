@@ -1,8 +1,10 @@
-# Browser guide for e-nose experiments (3.3.0)
+# Browser guide for e-nose experiments (3.3.0 plus current source)
 
 A maintainer must start the server and give you its private base URL, for
 example `http://LAB_SERVER:8016`. Open `<SERVER_URL>/ui`. Florence is optional
 for smell-only work; the browser cannot open USB ports or enable the heater.
+The reference selector described below requires updated server/client source;
+the published 3.3.0 wheel does not contain the latest controls.
 
 ## Classify one sample
 
@@ -10,7 +12,18 @@ for smell-only work; the browser cannot open USB ports or enable the heater.
    `R1`–`R17`, `T`, `H`, `CO2`, `H2S`, `CH2O`.
 2. Declare the actual resistance unit matching the model. PCB exports default
    to ohms; historical legacy units must be verified, not guessed.
-3. Select **Classify smell** and record prediction, confidence and OOD status.
+3. Choose the reference. **Saved training reference (offline diagnostic)** is
+   the default: it does not use or modify a currently captured live baseline.
+   **Current live session reference** uses the fresh client stream's identity;
+   relative models require its matching clean-air capture. If live context is
+   unavailable/stale, resume the correct stream instead of changing units.
+4. Select **Classify smell** and record prediction, confidence and OOD status.
+
+An offline diagnostic returning a label does not establish that today's sensor
+is calibrated. UI Classify and client menu 6 use the same explicit reference
+choices. A model trained with baseline `none` needs no capture for prediction,
+but still requires valid resistances in the model's units. Row and window
+inference are independent of that model setting.
 
 A 17-feature model ignores environmental fields. Missing environmentals are
 unmeasured defaults, not measured room conditions. PCB heater temperature is
@@ -69,6 +82,12 @@ For a baseline-relative model, allow clean air to stabilize, then select
 changes, model reload or server restart. Client `--live-baseline` changes only
 its plot. Use **Fast prediction** for provisional decisions, **Classify stable
 window** for stricter measurement, and **Check recovery** before the next exposure.
+
+The source client also supports these actions without browser buttons: menu 14
+captures air, menu 15 checks recovery and menu 16 selects row/fast/stable mode.
+Live/menu 3 default to confirmed capture when a relative model lacks a matching
+baseline; `none` skips it. Do not capture again if the client has just confirmed
+a valid same-session baseline. See [all client options](../enose/client/README.md#complete-cli-reference).
 
 ## Hardware controls belong on the client
 

@@ -4,6 +4,12 @@ This guide covers release **3.3.0** and the current `main` branch. Install the
 server and hardware client in **separate environments**. The server lock uses
 headless OpenCV; the client uses desktop OpenCV.
 
+Use updated **server and client source together** for the latest baseline,
+prediction-mode and diagnostic-reference controls. The published 3.3.0 wheel
+predates them; the unchanged version banner is not a feature check. From the
+updated checkout, run the package module and confirm `--help` includes
+`--prediction-mode`. See the [integration contract](SERVER_CLIENT_GUIDE.md#manual-prediction-reference-contract).
+
 For wheel-only Windows client installation see
 [CLIENT_WINDOWS_INSTALL.md](CLIENT_WINDOWS_INSTALL.md). For an existing
 installation see [MIGRATION.md](MIGRATION.md). Hardware controls and the complete
@@ -245,12 +251,40 @@ is only for verified stable rows. Use routine historical merging after
 initializing compatible units, not repeated replacement.
 
 With the updated source client, menu 1 checks model readiness/units before the
-photo and captures a separate 60-second clean-air baseline for relative models
+photo and, with default `auto`, captures a separate clean-air baseline (default 60 seconds) for relative models
 after detection, before analyte recording. Confirm verified clean air only after
 recovery and temperature stabilization; rejected capture stops learning. No
 browser or manual API command is required. See the [complete client procedure](CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
-This fix is not included in the published 3.3.0 wheel. Standalone Live inference
-still uses the existing server-baseline API/UI workflow.
+These source improvements are not included in the published 3.3.0 wheel.
+Standalone Live and menu 3 now share the same baseline manager: default
+`--baseline-policy auto` prompts for verified air only when the active relative
+model needs it; `none` skips capture. `require-existing` never prompts and does
+not bypass calibration. Menu 14 captures, menu 15 checks recovery. If context
+changes during Live, stop, recapture and restart Live in the same process.
+In menu 1, `require-existing` validates/reuses a matching capture instead of
+forcing a new one; it stops if a matching capture is absent.
+
+The updated client supports `--prediction-mode row|fast-window|stable-window`
+(choose one value, not the pipe-separated text). `--prediction-window` and
+`--prediction-interval` control aggregation and requests, independently of the
+plot's `--live-window`. `--baseline-seconds` configures clean-air capture
+(default 60, range 10–300). Menu 16 changes these settings; menu 17 manages
+candidate evaluation/promotion/rollback; menu 19 shows read-only diagnostics.
+
+Windows PowerShell, updated checkout and active client environment:
+
+```powershell
+uv run --active --no-project python -m enose.client.main --port_enose COM3 --server http://localhost:8016 --heater-control external --live --headless --prediction-mode row --prediction-confirmations 1
+
+uv run --active --no-project python -m enose.client.main --server http://localhost:8016 --predict-csv ".\pcb-labelled.csv" --resistance-unit ohm --csv-target-column smell_label --prediction-output ".\predictions-new.csv"
+```
+
+`--predict-csv` opens no sensor/camera/heater. Each source row gets an offline
+prediction or error against the saved training reference; labels enable right/wrong
+and confusion counts. Output creation is exclusive, never overwrites a file.
+Menu 18 provides the interactive equivalent. UI Classify and client menu 6 now
+explicitly select saved-training diagnostics or guarded current live reference.
+The diagnostic mode does not borrow or modify a live baseline.
 
 ### Browser alternative
 
