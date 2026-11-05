@@ -351,6 +351,42 @@ class ENoseSensor:
                 print(f"Read error: {e}")
                 return None
 
+    def _discard_legacy_pending_input(self) -> None:
+        """Discard pre-confirmation UART bytes, never PCB protocol/state.
+
+        The legacy board streams without a background reader or frame clock.
+        Queued lines can otherwise predate the operator's clean-air confirmation.
+        """
+        if self.offline_mode or self.backend != "legacy":
+            return
+        with self._lock:
+            if self._is_recording:
+                raise ValueError("Cannot discard serial input during recording")
+            connections = [connection for connection in
+                           (self.serial_conn_enose, self.serial_conn_UART)
+                           if connection is not None]
+            for connection in connections:
+                connection.reset_input_buffer()
+            for connection in connections:
+                # A flush can cut through an ADC/environment line. Discard up
+                # to its next newline; a numeric suffix is not a new sample.
+                if not connection.readline().endswith(b"\n"):
+                    raise ValueError("Cannot resynchronize fresh legacy UART input; check the sensor stream")
+
+    def _read_fresh_baseline_measurement(self) -> Optional[Dict[str, float]]:
+        """Use new legacy UART input; PCB already delivers fresh unique frames."""
+        if self.offline_mode or self.backend != "legacy":
+            return self.read_single_measurement()
+        # Flush before each read: legacy streaming can outpace baseline polling.
+        self._discard_legacy_pending_input()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            sample = self.read_single_measurement()
+            if sample is not None:
+                return sample
+            time.sleep(0.05)
+        return None
+
     # ── Threaded recording ─────────────────────────────────────────────────
     def _recording_worker(self, duration_seconds: int, target_samples: int) -> None:
         mode = "SIMULATED" if self.offline_mode else "HARDWARE"
