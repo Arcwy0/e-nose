@@ -33,7 +33,8 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import requests
 
-from enose.config import ALL_SENSORS, DEFAULT_SERVER_URL
+from enose.config import ALL_SENSORS, DEFAULT_SERVER_URL, RESISTANCE_SENSORS, ENVIRONMENTAL_SENSORS
+from enose.utils.acquisition import normalize_resistance_unit
 
 
 # ── loader ────────────────────────────────────────────────────────────────────
@@ -188,7 +189,9 @@ def replay_session(
     original_preds = [str(x) for x in session["predictions"]][:n_total] if session["predictions"] is not None else []
     original_confs = list(session["confidences"])[:n_total] if session["confidences"] is not None else []
 
-    url = server_url.rstrip("/") + "/smell/classify"
+    # Historical replay is an offline diagnostic, not a current physical
+    # session. Never borrow or invalidate the server's live air reference.
+    url = server_url.rstrip("/") + "/smell/test_console"
     print(f"[replay] {n_total} samples → {url}")
     if session["session_label"]:
         print(f"[replay] session_label = {session['session_label']!r}")
@@ -208,13 +211,18 @@ def replay_session(
 
     for i in range(n_total):
         t_req = time.monotonic()
-        payload = _row_to_payload(samples[i], sensor_names)
-        if session["acquisition"]:
-            # Samples are already normalized. Forward original provenance and
-            # units for compatibility checks, not as classifier features. This
-            # replay is historical and does not claim current sensor freshness.
-            payload["acquisition"] = session["acquisition"][i]
         try:
+            row = _row_to_payload(samples[i], sensor_names)
+            metadata = session["acquisition"][i] if session["acquisition"] else {}
+            if any(name not in row for name in RESISTANCE_SENSORS):
+                raise ValueError("Recorded row is missing finite R1-R17 values; not predicted")
+            environment = [name in row for name in ENVIRONMENTAL_SENSORS]
+            if any(environment) and not all(environment):
+                raise ValueError("Recorded row has partial environmental values; not predicted")
+            names = RESISTANCE_SENSORS + (ENVIRONMENTAL_SENSORS if all(environment) else [])
+            payload = {"values": ",".join(str(row[name]) for name in names),
+                       "resistance_unit": normalize_resistance_unit(metadata.get("resistance_unit")),
+                       "baseline_reference": "training"}
             r = requests.post(url, json=payload, timeout=timeout)
             r.raise_for_status()
             body = r.json()
@@ -240,11 +248,12 @@ def replay_session(
                 time.sleep(wait)
 
     elapsed_total = time.monotonic() - t_start
+    successful = [index for index, prediction in enumerate(replayed_preds) if prediction]
     summary = _summarize(
-        [p for p in replayed_preds if p],
-        [c for c in replayed_confs if not np.isnan(c)],
-        original_preds,
-        original_confs,
+        [replayed_preds[index] for index in successful],
+        [replayed_confs[index] for index in successful],
+        [original_preds[index] for index in successful if index < len(original_preds)],
+        [original_confs[index] for index in successful if index < len(original_confs)],
         session["session_label"],
     )
     summary.update({
@@ -252,6 +261,7 @@ def replay_session(
         "server_url": server_url,
         "elapsed_seconds": round(elapsed_total, 2),
         "errors": n_errors,
+        "n_total": n_total,
         "session_id": session["session_id"],
     })
 

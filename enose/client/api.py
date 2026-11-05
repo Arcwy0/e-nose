@@ -7,10 +7,9 @@ import os
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-import pandas as pd
 import requests
 
-from enose.config import ALL_SENSORS, DEFAULT_SERVER_URL, N_FEATURES
+from enose.config import DEFAULT_SERVER_URL, N_FEATURES
 
 
 Result = Tuple[Optional[Any], Optional[str]]
@@ -45,6 +44,49 @@ class ServerAPI:
         except Exception as e:
             return None, f"Response error: {e}"
 
+    def _request(self, method: str, path: str, *, timeout: float = 15, **kwargs) -> Result:
+        """Shared transport for management requests and explicit deadlines."""
+        try:
+            if not math.isfinite(timeout) or timeout <= 0:
+                raise ValueError("Timeout must be positive finite seconds")
+            response = getattr(requests, method)(f"{self.base_url}{path}", timeout=timeout, **kwargs)
+            return self._handle_response(response)
+        except requests.exceptions.Timeout:
+            return None, f"{path} timeout"
+        except Exception as error:
+            return None, f"{path} error: {error}"
+
+    def get_health(self) -> Result:
+        return self._request("get", "/health", timeout=5)
+
+    def live_stats(self, session_id=None, timeout: float = 5) -> Result:
+        params = {"session_id": session_id} if session_id else {}
+        return self._request("get", "/sensor/live/stats", params=params, timeout=timeout)
+
+    def get_drift(self) -> Result:
+        return self._request("get", "/smell/drift", timeout=15)
+
+    def list_candidates(self) -> Result:
+        return self._request("get", "/smell/models/candidates")
+
+    def evaluate_candidate(self, candidate_id: str, csv_data: str, target_column="smell_label",
+                           resistance_unit="ohm", independent_confirmed=False) -> Result:
+        return self._request("post", "/smell/models/evaluate", timeout=600, json={
+            "candidate_id": candidate_id, "csv_data": csv_data, "target_column": target_column,
+            "resistance_unit": resistance_unit, "independent_confirmed": independent_confirmed,
+        })
+
+    def promote_candidate(self, candidate_id: str, allow_unevaluated=False,
+                          allow_regression=False) -> Result:
+        return self._request("post", "/smell/models/promote", timeout=600, json={
+            "candidate_id": candidate_id, "allow_unevaluated": allow_unevaluated,
+            "allow_regression": allow_regression,
+        })
+
+    def rollback_model(self, snapshot_id: str) -> Result:
+        return self._request("post", "/smell/models/rollback", timeout=600,
+                             json={"snapshot_id": snapshot_id})
+
     # ── Health / info ─────────────────────────────────────────────────────
     def test_connection(self) -> Result:
         try:
@@ -75,7 +117,7 @@ class ServerAPI:
             return None, f"Model info error: {e}"
 
     def set_baseline(self, air_samples: List[Dict[str, float]], ema: bool = False,
-                     acquisition=None, session_id=None) -> Result:
+                     acquisition=None, session_id=None, timeout: float = 15) -> Result:
         """Register this session's clean-air baseline for drift-robust models.
 
         Call once at session start with ~30–60 s of clean-air readings. No-op
@@ -87,7 +129,7 @@ class ServerAPI:
                 f"{self.base_url}/smell/baseline",
                 json={"sensor_data": air_samples, "ema": bool(ema),
                       "acquisition": acquisition, "session_id": session_id},
-                timeout=15,
+                timeout=timeout,
             )
             return self._handle_response(r)
         except requests.exceptions.Timeout:
@@ -95,13 +137,14 @@ class ServerAPI:
         except Exception as e:
             return None, f"Baseline error: {e}"
 
-    def set_baseline_from_live(self, window: float = 60.0) -> Result:
+    def set_baseline_from_live(self, window: float = 60.0, session_id=None,
+                               timeout: float = 15, **query_options) -> Result:
         """Capture a baseline from the server's recent stable live buffer."""
         try:
             r = requests.post(
                 f"{self.base_url}/smell/baseline/live",
-                params={"window": window},
-                timeout=15,
+                params={"window": window, **({"session_id": session_id} if session_id else {}), **query_options},
+                timeout=timeout,
             )
             return self._handle_response(r)
         except requests.exceptions.Timeout:
@@ -109,13 +152,14 @@ class ServerAPI:
         except Exception as e:
             return None, f"Live baseline error: {e}"
 
-    def classify_stable_window(self, window: float = 60.0) -> Result:
+    def classify_stable_window(self, window: float = 60.0, session_id=None,
+                               timeout: float = 15, **query_options) -> Result:
         """Classify a stable median window from the server live buffer."""
         try:
             r = requests.post(
                 f"{self.base_url}/smell/classify_stable",
-                params={"window": window},
-                timeout=15,
+                params={"window": window, **({"session_id": session_id} if session_id else {}), **query_options},
+                timeout=timeout,
             )
             return self._handle_response(r)
         except requests.exceptions.Timeout:
@@ -123,13 +167,14 @@ class ServerAPI:
         except Exception as e:
             return None, f"Stable-window classification error: {e}"
 
-    def classify_fast_window(self, window: float = 15.0) -> Result:
+    def classify_fast_window(self, window: float = 15.0, session_id=None,
+                             timeout: float = 15, **query_options) -> Result:
         """Average short live-window probabilities for a low-latency result."""
         try:
             r = requests.post(
                 f"{self.base_url}/smell/classify_window",
-                params={"window": window},
-                timeout=15,
+                params={"window": window, **({"session_id": session_id} if session_id else {}), **query_options},
+                timeout=timeout,
             )
             return self._handle_response(r)
         except requests.exceptions.Timeout:
@@ -137,13 +182,14 @@ class ServerAPI:
         except Exception as e:
             return None, f"Fast-window classification error: {e}"
 
-    def recovery_status(self, window: float = 15.0) -> Result:
+    def recovery_status(self, window: float = 15.0, session_id=None,
+                        timeout: float = 15, **query_options) -> Result:
         """Check whether the live array has recovered to the session baseline."""
         try:
             r = requests.get(
                 f"{self.base_url}/smell/recovery",
-                params={"window": window},
-                timeout=15,
+                params={"window": window, **({"session_id": session_id} if session_id else {}), **query_options},
+                timeout=timeout,
             )
             return self._handle_response(r)
         except requests.exceptions.Timeout:
@@ -197,7 +243,7 @@ class ServerAPI:
 
     # ── Classification ────────────────────────────────────────────────────
     def classify_smell(self, sensor_data: Dict[str, float], acquisition: Optional[Dict[str, Any]] = None,
-                       session_id=None) -> Result:
+                       session_id=None, timeout: float = 5) -> Result:
         try:
             if len(sensor_data) != N_FEATURES:
                 print(f"Warning: expected {N_FEATURES} features, got {len(sensor_data)}")
@@ -206,14 +252,15 @@ class ServerAPI:
                 payload["acquisition"] = acquisition
             if session_id is not None:
                 payload["session_id"] = session_id
-            r = requests.post(f"{self.base_url}/smell/classify", json=payload, timeout=5)
+            r = requests.post(f"{self.base_url}/smell/classify", json=payload, timeout=timeout)
             return self._handle_response(r)
         except requests.exceptions.Timeout:
             return None, "Classification timeout"
         except Exception as e:
             return None, f"Classification error: {e}"
 
-    def test_console_input(self, sensor_values: str, resistance_unit=None) -> Result:
+    def test_console_input(self, sensor_values: str, resistance_unit=None,
+                           baseline_reference="training", acquisition=None, session_id=None) -> Result:
         try:
             values = [float(x.strip()) for x in sensor_values.split(",")]
             if len(values) not in (17, N_FEATURES):
@@ -226,7 +273,9 @@ class ServerAPI:
         try:
             r = requests.post(
                 f"{self.base_url}/smell/test_console",
-                json={"values": sensor_values, "resistance_unit": resistance_unit}, timeout=10,
+                json={"values": sensor_values, "resistance_unit": resistance_unit,
+                      "baseline_reference": baseline_reference, "acquisition": acquisition,
+                      "session_id": session_id}, timeout=10,
             )
             return self._handle_response(r)
         except requests.exceptions.Timeout:
@@ -299,20 +348,14 @@ class ServerAPI:
         snv: bool = False,
         resistance_unit: str = "ohm",
         stage_candidate: bool = False,
+        plateau_options=None,
+        annotations=None,
+        recording_date=None,
+        session_id=None,
+        recording_id=None,
     ) -> Result:
         try:
-            df = pd.read_csv(csv_file_path)
-            print(f"CSV: {len(df)} rows, {len(df.columns)} cols")
-            if target_column not in df.columns:
-                return None, f"Target column '{target_column}' not in {df.columns.tolist()}"
-            missing = [s for s in ALL_SENSORS if s not in df.columns]
-            if missing:
-                print(f"Warning: missing sensors in CSV: {missing} (server fills defaults)")
-        except Exception as e:
-            return None, f"CSV validation failed: {e}"
-
-        try:
-            with open(csv_file_path, "r") as f:
+            with open(csv_file_path, "r", encoding="utf-8-sig", newline="") as f:
                 csv_content = f.read()
             payload = {
                 "csv_data": csv_content,
@@ -328,20 +371,29 @@ class ServerAPI:
                 "snv": snv,
                 "resistance_unit": resistance_unit,
                 "stage_candidate": stage_candidate,
+                "plateau_options": plateau_options,
+                "annotations": annotations or [],
+                "recording_date": recording_date,
+                "session_id": session_id,
+                "recording_id": recording_id,
             }
             mode = "merge history" if merge_history else "replace history"
             print(f"Sending CSV learning request: {mode}, aug={use_augmentation}(n={n_augmentations})")
-            r = requests.post(
-                f"{self.base_url}/smell/learn_from_csv",
-                json=payload, timeout=600,
-            )
-            return self._handle_response(r)
+            return self.train_csv_payload(payload)
         except FileNotFoundError:
             return None, f"CSV file not found: {csv_file_path}"
         except requests.exceptions.Timeout:
             return None, "CSV learning timeout"
         except Exception as e:
             return None, f"CSV learning error: {e}"
+
+    def preview_csv(self, payload: Dict[str, Any]) -> Result:
+        """Read-only extraction preview of the exact intended training payload."""
+        return self._request("post", "/smell/preview_csv", json=payload, timeout=600)
+
+    def train_csv_payload(self, payload: Dict[str, Any]) -> Result:
+        """Train exactly the payload accepted by the operator after preview."""
+        return self._request("post", "/smell/learn_from_csv", json=payload, timeout=600)
 
     # ── Analytics ─────────────────────────────────────────────────────────
     def get_settling(

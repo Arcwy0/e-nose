@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -33,7 +34,7 @@ MAIN MENU
 3. Smell identification
 4. Model info
 5. Learn from CSV
-6. Manual 22-feature input testing
+6. Manual 17/22-value prediction (training diagnostic or live reference)
 7. Generate visualizations + analysis
 8. Live sensor stream (plot + push to server)
 9. Replay a recorded session
@@ -41,6 +42,12 @@ MAIN MENU
 11. Start monitored heater (PCB only; explicit confirmation)
 12. Stop heater and verify zero duty (PCB only)
 13. Acquisition preflight / diagnostic report
+14. Capture clean-air baseline / check baseline status
+15. Check recovery to clean air
+16. Select prediction mode and window
+17. Model candidates: list / evaluate / promote / rollback
+18. Predict every CSV row (offline diagnostics)
+19. Server / model / acquisition diagnostics
 0. Exit
 ================================================================================
 """
@@ -110,25 +117,79 @@ def build_parser() -> argparse.ArgumentParser:
                        "Also save a session recording to this .npz file "
                        "(works with --live or menu option 8)"
                    ))
+    p.add_argument("--prediction-mode", choices=["row", "fast-window", "stable-window"],
+                   help="Enable live predictions with this mode; --live-classify alone remains row mode")
+    p.add_argument("--prediction-window", type=float,
+                   help="Prediction window seconds: default 15 fast / 60 stable; unrelated to plot window")
+    p.add_argument("--prediction-interval", type=float,
+                   help="Seconds between inference requests; default every published row / 1s for windows")
+    p.add_argument("--baseline-policy", choices=["auto", "require-existing"], default="auto",
+                   help="Relative models: confirm/capture air when needed, or require an existing matching baseline; none skips")
+    p.add_argument("--baseline-seconds", type=float, default=60.0,
+                   help="Confirmed clean-air capture seconds (10..300; default 60)")
+    p.add_argument("--prediction-output", metavar="PATH", help="New CSV file for prediction results; never overwrites")
+    p.add_argument("--predict-csv", metavar="PATH", help="Predict every CSV row using saved training reference; no sensor/camera/heater")
+    p.add_argument("--csv-target-column", default="smell_label", help="Optional truth-label column for offline CSV diagnostics")
+    p.add_argument("--recording-date", help="Explicit YYYY-MM-DD for supplier CSV with time-only timestamps")
     return p
+
+
+def _prediction_settings(args):
+    mode = args.prediction_mode or "row"
+    window = args.prediction_window if args.prediction_window is not None else (60.0 if mode == "stable-window" else 15.0)
+    interval = args.prediction_interval if args.prediction_interval is not None else (0.0 if mode == "row" else 1.0)
+    if not math.isfinite(window) or window <= 0 or not math.isfinite(interval) or interval < 0:
+        raise ValueError("Prediction window must be positive; interval finite and nonnegative")
+    if mode == "fast-window" and not 3 < window <= 120:
+        raise ValueError("Fast prediction window must be >3 and <=120 seconds")
+    if mode == "stable-window" and not 5 < window <= 300:
+        raise ValueError("Stable prediction window must be >5 and <=300 seconds")
+    if mode != "row" and interval == 0:
+        raise ValueError("Window prediction interval must be positive")
+    if not math.isfinite(args.baseline_seconds) or not 10 <= args.baseline_seconds <= 300:
+        raise ValueError("Clean-air baseline duration must be 10..300 seconds")
+    return mode, window, interval
+
+
+def _select_prediction_settings(args):
+    original = args.prediction_mode, args.prediction_window, args.prediction_interval
+    try:
+        args.prediction_mode = input("Prediction mode (row/fast-window/stable-window, default row): ").strip() or "row"
+        if args.prediction_mode not in {"row", "fast-window", "stable-window"}:
+            raise ValueError("Unknown prediction mode")
+        text = input("Prediction window seconds (blank = mode default): ").strip()
+        args.prediction_window = float(text) if text else None
+        text = input("Prediction interval seconds (blank = mode default): ").strip()
+        args.prediction_interval = float(text) if text else None
+        print("Prediction settings:", _prediction_settings(args))
+    except ValueError as exc:
+        args.prediction_mode, args.prediction_window, args.prediction_interval = original
+        print(f"Settings unchanged: {exc}")
 
 
 def _launch_live(args, sensor) -> None:
     """Shared entry for both ``--live`` (non-interactive) and menu option 8."""
     from .live import run_live_dashboard
 
+    mode, window, interval = _prediction_settings(args)
     run_live_dashboard(
         sensor=sensor,
         server_url=args.server,
         rate_hz=args.live_rate,
         window_seconds=args.live_window,
         subtract_baseline=args.live_baseline,
-        classify=args.live_classify,
+        classify=args.live_classify or args.prediction_mode is not None,
         session_label=args.live_label,
         record_path=args.record_session,
         http_timeout=args.live_http_timeout,
         prediction_confirmations=args.prediction_confirmations,
         headless=args.headless,
+        prediction_mode=mode,
+        prediction_window=window,
+        prediction_interval=interval,
+        baseline_policy=args.baseline_policy,
+        baseline_seconds=args.baseline_seconds,
+        prediction_output=args.prediction_output,
     )
 
 
@@ -168,7 +229,7 @@ def _change_rlow(sensor: ENoseSensor) -> None:
 
 def main() -> None:
     args = build_parser().parse_args()
-    mode = "OFFLINE" if args.offline else args.sensor_backend.upper()
+    mode = "CSV DIAGNOSTIC" if args.predict_csv else "OFFLINE" if args.offline else args.sensor_backend.upper()
 
     print("=" * 80)
     print(f"E-NOSE VISION-SMELL CLIENT — 22 FEATURES ({mode})")
@@ -176,12 +237,24 @@ def main() -> None:
 
     try:
         server_api = ServerAPI(args.server, vision_timeout=args.vision_timeout, scene_timeout=args.scene_timeout)
+        _prediction_settings(args)
+        if args.prediction_output and Path(args.prediction_output).exists():
+            raise ValueError("Prediction output already exists; choose a new filename")
+        if args.predict_csv:
+            if not args.prediction_output:
+                raise ValueError("--predict-csv requires --prediction-output")
+            from .controls import ClientControls
+            ClientControls(server_api).predict_csv(
+                args.predict_csv, args.prediction_output, target_column=args.csv_target_column,
+                resistance_unit=args.resistance_unit, recording_date=args.recording_date,
+            )
+            return
         from .heater import HeaterPolicy
         heater_policy = HeaterPolicy(args.heater_target_c, args.heater_max_c,
                                      args.heater_max_seconds, args.heater_shutdown_timeout)
         if args.heater_control == "client" and (args.sensor_backend != "pcb" or args.offline or args.preflight):
             raise ValueError("Client heater enable is PCB-only and is never allowed in offline/replay/preflight mode")
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"Invalid configuration: {exc}")
         return
     webcam = WebcamHandler(args.camera)
@@ -263,20 +336,24 @@ def _run_client(args, sensor, server_api, webcam):
     # Camera is opened lazily when menu option 1 or 2 is selected.
     # No open_camera() call here so the client works headless / without hardware.
 
-    pipeline = TrainingPipeline(server_api, webcam, sensor, args.time, args.samples)
+    pipeline = TrainingPipeline(server_api, webcam, sensor, args.time, args.samples,
+                                baseline_seconds=args.baseline_seconds, baseline_policy=args.baseline_policy)
+    from .controls import ClientControls
+    controls = ClientControls(server_api, sensor)
     try:
         while True:
             print(MENU)
             calibration = (f"RLOW={sensor.rlow:g}" if sensor.backend == "legacy"
                            else f"resistance unit={sensor.resistance_unit}; firmware conversion")
             print(f"Recording: {args.samples} samples in {args.time}s ({mode}); {calibration}")
-            choice = input("Select (0-13): ").strip()
+            choice = input("Select (0-19): ").strip()
             if choice == "1":
                 pipeline.run_training_cycle()
             elif choice == "2":
                 pipeline.run_vision_only()
             elif choice == "3":
-                pipeline.identify_current_smell()
+                mode, window, _ = _prediction_settings(args)
+                pipeline.identify_current_smell(mode=mode, window=window)
             elif choice == "4":
                 pipeline.view_model_info()
             elif choice == "5":
@@ -300,10 +377,22 @@ def _run_client(args, sensor, server_api, webcam):
                     sensor.heater.start()
             elif choice == "13":
                 _preflight(args, sensor, server_api)
+            elif choice == "14":
+                pipeline.capture_baseline()
+            elif choice == "15":
+                pipeline.check_recovery()
+            elif choice == "16":
+                _select_prediction_settings(args)
+            elif choice == "17":
+                controls.model_management()
+            elif choice == "18":
+                controls.offline_csv_predictions()
+            elif choice == "19":
+                controls.diagnostics()
             elif choice == "0":
                 break
             else:
-                print("Invalid — select 0-13")
+                print("Invalid — select 0-19")
             time.sleep(1)
     except KeyboardInterrupt:
         print("\nInterrupted")

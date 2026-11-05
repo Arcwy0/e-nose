@@ -79,12 +79,16 @@ class LivePublisher:
         pose_lookup: Optional[Callable[[], Optional[Dict[str, float]]]] = None,
         on_complete: Optional[Callable[[Dict], None]] = None,
         prediction_confirmations: int = 1,
+        prediction_mode: str = "row",
+        prediction_window: Optional[float] = None,
+        prediction_interval: Optional[float] = None,
+        session_id: Optional[str] = None,
     ) -> None:
         self.sensor = sensor
         self.server_url = server_url.rstrip("/") if server_url else ""
         self.rate_hz = max(0.5, float(rate_hz))
         self.classify = bool(classify)
-        self.session_id = uuid.uuid4().hex[:12]
+        self.session_id = session_id or uuid.uuid4().hex[:12]
         self.sensor.client_session_id = self.session_id
         self.session_label = session_label
         self.on_sample = on_sample
@@ -93,11 +97,29 @@ class LivePublisher:
         if not math.isfinite(http_timeout) or http_timeout <= 0 or prediction_confirmations < 1:
             raise ValueError("HTTP timeout must be finite and positive; prediction confirmations must be >= 1")
         self.prediction_confirmations = int(prediction_confirmations)
+        if prediction_mode not in {"row", "fast-window", "stable-window"}:
+            raise ValueError("Unknown prediction mode")
+        self.prediction_mode = prediction_mode
+        self.prediction_window = prediction_window if prediction_window is not None else (60.0 if prediction_mode == "stable-window" else 15.0)
+        self.prediction_interval = prediction_interval if prediction_interval is not None else (0.0 if prediction_mode == "row" else 1.0)
+        if (not math.isfinite(self.prediction_window) or self.prediction_window <= 0
+                or not math.isfinite(self.prediction_interval) or self.prediction_interval < 0):
+            raise ValueError("Prediction window/interval must be finite and valid")
+        if prediction_mode == "fast-window" and not 3 < self.prediction_window <= 120:
+            raise ValueError("Fast window must be >3 and <=120 seconds")
+        if prediction_mode == "stable-window" and not 5 < self.prediction_window <= 300:
+            raise ValueError("Stable window must be >5 and <=300 seconds")
+        if prediction_mode != "row" and self.prediction_interval == 0:
+            raise ValueError("Window prediction interval must be positive")
+        self._last_prediction_at = float("-inf")
         self._candidate = None
         self._candidate_count = 0
         self._network_queue = queue.Queue(maxsize=1)
         self._network_stop = threading.Event()
         self._network_thread = None
+        self._callback_lock = threading.RLock()
+        self._callbacks_enabled = True
+        self._inflight = None
         # When set, called once per tick to get the robot's current pose;
         # the returned dict (or None) is attached to the live-buffer push so
         # every sample is spatially anchored. Required for Idea 2 / nice for
@@ -122,6 +144,7 @@ class LivePublisher:
             return
         self._stop.clear()
         self._network_stop.clear()
+        self._callbacks_enabled = True
         if self.server_url:
             self._network_thread = threading.Thread(target=self._network_loop, daemon=True)
             self._network_thread.start()
@@ -133,8 +156,33 @@ class LivePublisher:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=join_timeout)
         self._network_stop.set()
+        # Cancel queued work explicitly. Draining a backlog after stopping the
+        # sensor would both add latency and publish obsolete measurements.
+        while True:
+            try:
+                cancelled = self._network_queue.get_nowait()
+            except queue.Empty:
+                break
+            self.n_network_dropped += 1
+            if self.classify:
+                cancelled["prediction_mode"] = self.prediction_mode
+                cancelled["prediction_error"] = "Prediction cancelled during shutdown (queued measurement)"
+                self._complete(cancelled)
         if self._network_thread and self._network_thread.is_alive():
             self._network_thread.join(timeout=max(join_timeout, 2 * self._timeout + 1))
+        with self._callback_lock:
+            if self._callbacks_enabled and self._network_thread and self._network_thread.is_alive():
+                if self._inflight is not None and self.classify:
+                    cancelled = dict(self._inflight)
+                    cancelled.pop("predicted", None)
+                    cancelled["prediction_mode"] = self.prediction_mode
+                    cancelled["prediction_error"] = "Prediction cancelled: network shutdown deadline exceeded"
+                    self._complete(cancelled)
+                print("[live] Network request detached at shutdown; late callbacks disabled.")
+            # A requests timeout is not an absolute wall-clock deadline. A
+            # delayed request may still finish, but cannot write closed files
+            # or mutate a recording after finalization.
+            self._callbacks_enabled = False
 
     @property
     def running(self) -> bool:
@@ -153,6 +201,8 @@ class LivePublisher:
             next_tick = now + period
 
             sample = self._read_one()
+            if self._stop.is_set():
+                break
             if sample is None:
                 continue
             # Timestamp completion, not the start of a blocking sensor read.
@@ -202,11 +252,12 @@ class LivePublisher:
                 self._complete(entry)
 
     def _complete(self, entry):
-        if self.on_complete is not None:
-            try:
-                self.on_complete(copy.deepcopy(entry))
-            except Exception:  # pragma: no cover — defensive
-                pass
+        with self._callback_lock:
+            if self._callbacks_enabled and self.on_complete is not None:
+                try:
+                    self.on_complete(copy.deepcopy(entry))
+                except Exception:  # pragma: no cover — defensive
+                    pass
 
     def _network_loop(self):
         while not self._network_stop.is_set() or not self._network_queue.empty():
@@ -215,17 +266,29 @@ class LivePublisher:
             except queue.Empty:
                 continue
             started = time.monotonic()
-            self._push(entry["t"], entry["sample"], entry, pose=entry.get("pose"))
+            with self._callback_lock:
+                self._inflight = entry
+            try:
+                self._push(entry["t"], entry["sample"], entry, pose=entry.get("pose"))
+            except Exception as exc:
+                entry["prediction_error"] = f"Inference request failed: {exc}"
+                self.last_error = entry["prediction_error"]
             entry["network_latency_ms"] = 1000 * (time.monotonic() - started)
+            entry["network_samples_skipped"] = self.n_network_dropped
             prediction = entry.get("predicted")
-            if prediction:
+            if prediction and prediction != "unknown":
                 self._candidate_count = self._candidate_count + 1 if prediction == self._candidate else 1
                 self._candidate = prediction
                 entry["candidate_smell"] = prediction
                 entry["decision_confirmed"] = self._candidate_count >= self.prediction_confirmations
                 if not entry["decision_confirmed"]:
                     entry["predicted"] = "unknown"
+            elif entry.get("prediction_error") or prediction == "unknown":
+                self._candidate, self._candidate_count = None, 0
+                entry["decision_confirmed"] = False
             self._complete(entry)
+            with self._callback_lock:
+                self._inflight = None
 
     def _lookup_pose(self) -> Optional[Dict[str, float]]:
         if self.pose_lookup is None:
@@ -261,10 +324,15 @@ class LivePublisher:
         entry: Dict,
         pose: Optional[Dict[str, float]] = None,
     ) -> None:
+        now = time.monotonic()
+        predict_now = self.classify and now - self._last_prediction_at >= self.prediction_interval
+        if predict_now:
+            self._last_prediction_at = now
+        entry["prediction_mode"] = self.prediction_mode
         payload = {
             "sample": sample,
             "client_t": t,
-            "classify": self.classify,
+            "classify": predict_now and self.prediction_mode == "row",
             "session_id": self.session_id,
         }
         if self.session_label:
@@ -282,6 +350,7 @@ class LivePublisher:
                 return
             payload["acquisition"] = acquisition
         prediction_received = False
+        pushed = False
         try:
             r = requests.post(
                 f"{self.server_url}/sensor/live/push",
@@ -295,26 +364,52 @@ class LivePublisher:
                 body = r.json()
             except ValueError:
                 body = {}
-            if self.classify and isinstance(body, dict):
+            if payload["classify"] and isinstance(body, dict):
                 if body.get("prediction_error"):
                     entry["prediction_error"] = str(body["prediction_error"])
                     prediction_received = True
                     self.last_error = entry["prediction_error"]
                 elif body.get("predicted") is not None:
-                    entry.update({k: body[k] for k in ("predicted", "confidence", "top3") if k in body})
+                    entry.update({k: body[k] for k in ("predicted", "confidence", "top3", "probabilities") if k in body})
                     prediction_received = True
             self.n_pushed += 1
+            pushed = True
         except requests.RequestException as e:
             self.n_push_failed += 1
             self.last_error = f"push: {e}"
 
+        if predict_now and self.prediction_mode != "row":
+            if not pushed:
+                entry["prediction_error"] = "Publication failed; window inference skipped to avoid using an older window"
+                return
+            from .api import ServerAPI
+            api = ServerAPI(self.server_url)
+            method = api.classify_fast_window if self.prediction_mode == "fast-window" else api.classify_stable_window
+            result, error = method(self.prediction_window, session_id=self.session_id, timeout=self._timeout)
+            if error:
+                entry["prediction_error"] = error
+                self.last_error = error
+            elif isinstance(result, dict) and result.get("predicted_smell"):
+                entry.update({key: result[key] for key in (
+                    "candidate_smell", "stable", "provisional", "accepted", "abstained", "stability_score",
+                    "measurement_latency_seconds", "inference_compute_ms", "bins_used", "n_samples",
+                ) if key in result})
+                entry["predicted"] = result.get("predicted_smell")
+                entry["confidence"] = result.get("confidence")
+                entry["probabilities"] = result.get("all_probabilities", {})
+                entry["top3"] = sorted(entry["probabilities"].items(), key=lambda pair: pair[1], reverse=True)[:3]
+            else:
+                entry["prediction_error"] = "Malformed window prediction response"
+            return
+
         # Compatibility fallback for older servers without prediction echoes,
         # or a failed push. New servers avoid this duplicate inference.
-        if self.classify and not prediction_received:
+        if predict_now and not prediction_received:
             try:
                 r = requests.post(
                     f"{self.server_url}/smell/classify",
-                    json={**sample, **({"acquisition": entry["acquisition"]} if entry.get("acquisition") else {})},
+                    json={**sample, "session_id": self.session_id,
+                          **({"acquisition": payload["acquisition"]} if payload.get("acquisition") else {})},
                     timeout=self._timeout,
                 )
                 if r.ok:
@@ -322,8 +417,10 @@ class LivePublisher:
                     entry["predicted"] = body.get("predicted_smell")
                     entry["confidence"] = body.get("confidence")
                     entry["probabilities"] = body.get("probabilities", {})
-            except (requests.RequestException, ValueError):
-                pass
+                else:
+                    entry["prediction_error"] = f"Row inference rejected: HTTP {r.status_code} {r.text}"
+            except (requests.RequestException, ValueError) as exc:
+                entry["prediction_error"] = f"Row inference failed: {exc}"
 
 
 # ── Plot ─────────────────────────────────────────────────────────────────────
@@ -619,6 +716,12 @@ def run_live_dashboard(
     http_timeout: float = 2.0,
     prediction_confirmations: int = 1,
     headless: bool = False,
+    prediction_mode: str = "row",
+    prediction_window: Optional[float] = None,
+    prediction_interval: Optional[float] = None,
+    baseline_policy: str = "auto",
+    baseline_seconds: float = 60.0,
+    prediction_output: Optional[str] = None,
 ) -> None:
     """Kick off publisher + plot (+ recorder) together. Blocks until the window closes.
 
@@ -632,6 +735,18 @@ def run_live_dashboard(
     """
     # Local import to avoid dragging numpy into every client import.
     from .session import SessionRecorder, tee_callbacks
+    from .baseline import BaselineManager
+    from .api import ServerAPI
+    from .predictions import PredictionOutput
+
+    # One physical client session survives menu actions. Never invent air from
+    # the first samples or start a second reader alongside the publisher.
+    if not getattr(sensor, "client_session_id", None):
+        sensor.client_session_id = uuid.uuid4().hex[:12]
+    if classify and not BaselineManager(ServerAPI(server_url), sensor, seconds=baseline_seconds).ensure(policy=baseline_policy):
+        print("Live inference not started; resolve model/units/baseline first.")
+        return
+    output = PredictionOutput(prediction_output)
 
     plot = LiveSensorPlot(
         window_seconds=window_seconds,
@@ -647,7 +762,7 @@ def run_live_dashboard(
             session_label=session_label,
         )
 
-    completed_callback = tee_callbacks(plot.complete, recorder.complete if recorder else None)
+    completed_callback = tee_callbacks(plot.complete, recorder.complete if recorder is not None else None, output.complete)
 
     pub = LivePublisher(
         sensor=sensor,
@@ -655,10 +770,14 @@ def run_live_dashboard(
         rate_hz=rate_hz,
         classify=classify,
         session_label=session_label,
-        on_sample=tee_callbacks(plot.submit, recorder.submit if recorder else None),
+        on_sample=tee_callbacks(plot.submit, recorder.submit if recorder is not None else None),
         on_complete=completed_callback,
         http_timeout=http_timeout,
         prediction_confirmations=prediction_confirmations,
+        prediction_mode=prediction_mode,
+        prediction_window=prediction_window,
+        prediction_interval=prediction_interval,
+        session_id=sensor.client_session_id,
     )
     if recorder is not None:
         recorder.session_id = pub.session_id
@@ -669,11 +788,11 @@ def run_live_dashboard(
         + (f" label={session_label}" if session_label else "")
         + (f" → recording to {record_path}" if record_path else "")
     )
-    pub.start()
     try:
+        pub.start()
         import matplotlib
         if headless or matplotlib.get_backend().lower() in ("agg", "module://matplotlib_inline.backend_inline"):
-            print("[live] Headless publishing active; use browser Live tab. Ctrl+C stops acquisition.")
+            print("[live] Headless acquisition active; predictions/errors print here. Ctrl+C stops acquisition.")
             while pub.running:
                 if getattr(sensor, "backend", None) == "replay" and sensor._rows is not None and sensor._row_index >= len(sensor._rows):
                     print("[live] Replay reached the end of the recording")
@@ -683,6 +802,7 @@ def run_live_dashboard(
             plot.run()
     finally:
         pub.stop()
+        output.close()
         print(
             f"[live] stopped — pushed={pub.n_pushed} push_failed={pub.n_push_failed} "
             f"read_failed={pub.n_read_failed} waiting={pub.n_waiting} "

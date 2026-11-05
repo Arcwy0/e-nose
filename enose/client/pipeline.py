@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import copy
 import datetime
 import json
 import math
 import os
 import time
-import uuid
 from typing import Dict, List
 
 import pandas as pd
@@ -25,17 +23,8 @@ from enose.config import (
 from .api import ServerAPI
 from .sensors import ENoseSensor
 from .webcam import WebcamHandler
-from enose.utils.acquisition import (
-    acquisition_fingerprint, normalize_resistance_unit, resistance_sample_error,
-)
-from enose.utils.plateau import relative_slope_score
-from enose.utils.quality import summarize_online_capture
-
-
-_BASELINE_SECONDS = 60.0
-_BASELINE_MIN_SAMPLES = 10
-_BASELINE_MAX_RELATIVE_SLOPE = 0.002
-_BASELINE_MAX_GAP_SECONDS = 5.0
+from .baseline import BaselineManager
+from enose.utils.acquisition import resistance_sample_error
 
 
 class TrainingPipeline:
@@ -49,6 +38,9 @@ class TrainingPipeline:
         recording_time: int = DEFAULT_RECORDING_TIME,
         target_samples: int = DEFAULT_TARGET_SAMPLES,
         local_log_path: str = "training_data_22features_log.csv",
+        *,
+        baseline_seconds: float = 60.0,
+        baseline_policy: str = "auto",
     ) -> None:
         self.server_api = server_api
         self.webcam_handler = webcam_handler
@@ -56,6 +48,12 @@ class TrainingPipeline:
         self.recording_time = recording_time
         self.target_samples = target_samples
         self.local_data_path = local_log_path
+        if baseline_policy not in {"auto", "require-existing"}:
+            raise ValueError("Baseline policy must be auto or require-existing")
+        self.baseline_policy = baseline_policy
+        self.baseline = BaselineManager(server_api, enose_sensor,
+                                       on_capture=lambda samples, label: self.save_local_data(samples, label),
+                                       seconds=baseline_seconds, clock=time)
 
     # ── Local data logging ────────────────────────────────────────────────
     def save_local_data(self, sensor_data: List[Dict[str, float]], object_name: str) -> None:
@@ -134,111 +132,22 @@ class TrainingPipeline:
 
     # ── Main flows ────────────────────────────────────────────────────────
     def _training_baseline_mode(self):
-        """Inspect the active model before camera/recording work, not a staged candidate."""
-        info, error = self.server_api.get_model_info()
-        if error or not isinstance(info, dict):
-            print(f"Cannot check the active model: {error or 'invalid server response'}")
-            return None
-        if not info.get("is_fitted"):
-            print("No active trained model. Use menu 5 with at least two verified classes first.")
-            print("For immediate activation, answer n to candidate staging; back up before replacement.")
-            return None
-        metadata = self.enose_sensor.get_acquisition_metadata()
-        incoming = normalize_resistance_unit(metadata.get("resistance_unit"))
-        expected = normalize_resistance_unit(info.get("resistance_unit"))
-        if incoming != expected and (incoming or expected):
-            print(f"Resistance units are incompatible: sensor={incoming or 'unverified'}, "
-                  f"active model={expected or 'unverified'}.")
-            print("Verify units and use menu 5 with a correctly annotated CSV. "
-                  "Back up before replacing incompatible history; do not relabel unknown values.")
-            return None
-        mode = str((info.get("drift") or {}).get("baseline_mode", "none") or "none").lower()
-        if mode not in {"none", "delta", "ratio", "logratio"}:
-            print(f"Unsupported active-model baseline mode: {mode}")
-            return None
-        return mode
+        info = self.baseline.check_model()
+        return None if info is None else self.baseline.mode(info)
 
     def _acquisition_context(self, metadata=None):
-        metadata = self.enose_sensor.get_acquisition_metadata() if metadata is None else metadata
-        return (acquisition_fingerprint(metadata), metadata.get("segment_id"),
-                getattr(self.enose_sensor, "client_session_id", None))
+        return self.baseline.context(metadata)
 
     def _capture_clean_air_baseline(self):
-        """Collect timed clean air locally; never enable/change heating or open another port."""
-        print(f"Step 3: capture {_BASELINE_SECONDS:g}s of clean-air baseline")
-        print("Move the sensor away from the analyte into verified clean air.")
-        print("Allow full recovery and stable operating temperature before confirming.")
-        print("Keep the board, heater setpoint and other acquisition settings unchanged.")
-        if input("Confirm clean air and start baseline recording? (yes/no): ").strip().lower() not in {"yes", "y"}:
-            print("Cancelled; no analyte recording or learning performed.")
-            return None
-        if not getattr(self.enose_sensor, "client_session_id", None):
-            self.enose_sensor.client_session_id = uuid.uuid4().hex[:12]
-        if self.enose_sensor.offline_mode:
-            self.enose_sensor.set_simulation_smell("air")
-        if not self.enose_sensor.prepare_recording():
-            print("Cannot prepare clean-air recording.")
-            return None
+        return self.baseline.capture()
 
-        samples, timestamps = [], []
-        context = None
-        metadata = None
-        started = time.monotonic()
-        print(f"Recording clean air for {_BASELINE_SECONDS:g}s; Ctrl+C cancels the cycle.")
-        while time.monotonic() - started < _BASELINE_SECONDS:
-            sample = self.enose_sensor._read_fresh_baseline_measurement()
-            received = time.monotonic()
-            if timestamps and received - timestamps[-1] > _BASELINE_MAX_GAP_SECONDS:
-                raise ValueError("Clean-air measurements stopped for more than 5s; check acquisition and retry")
-            if sample is not None:
-                current_metadata = copy.deepcopy(self.enose_sensor.get_acquisition_metadata())
-                if current_metadata.get("valid") is False:
-                    raise ValueError("Clean-air acquisition is invalid; reconnect/inspect the sensor before retrying")
-                error = resistance_sample_error(sample, current_metadata)
-                if error:
-                    raise ValueError(error)
-                if any(not math.isfinite(float(sample.get(name, float("nan"))))
-                       or float(sample[name]) < 0 for name in RESISTANCE_SENSORS):
-                    raise ValueError("Clean-air resistance readings must be finite and nonnegative")
-                age = current_metadata.get("sample_age_seconds")
-                if age is not None:
-                    limit = float(current_metadata.get("stale_after_seconds", 1.0))
-                    if (not math.isfinite(limit) or limit <= 0
-                            or not math.isfinite(float(age)) or float(age) < 0 or float(age) > limit):
-                        raise ValueError("Clean-air acquisition is stale; resume fresh measurements before retrying")
-                current_context = self._acquisition_context(current_metadata)
-                if context is not None and current_context != context:
-                    raise ValueError("Acquisition identity/configuration/session changed during clean-air capture; restart the cycle")
-                context = current_context
-                metadata = current_metadata
-                samples.append(dict(sample))
-                timestamps.append(received)
-            time.sleep(0.2)
-
-        if len(samples) < _BASELINE_MIN_SAMPLES or timestamps[-1] - timestamps[0] < _BASELINE_SECONDS * 0.5:
-            raise ValueError("Clean-air capture needs at least 10 fresh readings spanning half of the 60s capture; retry acquisition")
-        if time.monotonic() - timestamps[-1] > _BASELINE_MAX_GAP_SECONDS:
-            raise ValueError("Clean-air acquisition stopped before capture ended; retry acquisition")
-        frame = pd.DataFrame(samples)
-        # A monotonic acquisition clock measures slope; batch CSV save-time is not used.
-        frame["_timestamp"] = pd.to_datetime([value - timestamps[0] for value in timestamps], unit="s")
-        summarize_online_capture(frame, max_windows=1)
-        slope = relative_slope_score(frame)
-        if not math.isfinite(slope) or slope > _BASELINE_MAX_RELATIVE_SLOPE:
-            raise ValueError("Clean-air response is still changing; allow recovery/stabilization and restart the cycle")
-        if self._acquisition_context() != context:
-            raise ValueError("Acquisition changed before baseline registration; restart the cycle")
-        result, error = self.server_api.set_baseline(
-            samples, ema=False, acquisition=metadata, session_id=context[2],
-        )
-        if error or not isinstance(result, dict) or result.get("applied") is not True:
-            message = result.get("message", "baseline not applied") if isinstance(result, dict) else "invalid server response"
-            print(f"Clean-air baseline was not applied: {error or message}")
-            print("No analyte recording or learning performed. Check the active model and retry the cycle.")
-            return None
-        self.save_local_data(samples, "air")
-        print(f"Clean-air baseline applied: {len(samples)} readings; session={context[2]}.")
-        return context
+    def capture_baseline(self) -> bool:
+        """Explicitly capture fresh air for the active relative model."""
+        try:
+            return self.baseline.ensure(force=True, policy="auto")
+        except Exception as error:
+            print(f"Baseline capture failed: {error}")
+            return False
 
     def run_training_cycle(self) -> bool:
         """Inspect model → vision → required clean air → analyte capture → confirmed learning."""
@@ -271,7 +180,12 @@ class TrainingPipeline:
 
             baseline_context = None
             if baseline_mode != "none":
-                baseline_context = self._capture_clean_air_baseline()
+                if self.baseline_policy == "require-existing":
+                    if not self.baseline.ensure(policy="require-existing"):
+                        return False
+                    baseline_context = self._acquisition_context()
+                else:
+                    baseline_context = self._capture_clean_air_baseline()
                 if baseline_context is None:
                     return False
             else:
@@ -363,21 +277,38 @@ class TrainingPipeline:
         finally:
             _remove_if_exists(TEMP_IMAGE_PATH)
 
-    def identify_current_smell(self) -> bool:
-        """Single sensor read → classify."""
-        mode = "SIMULATED" if self.enose_sensor.offline_mode else "HARDWARE"
+    def identify_current_smell(self, mode="row", window=None, baseline_policy=None) -> bool:
+        """Classify one row or a session-bound fast/stable sensor window."""
+        acquisition_mode = "SIMULATED" if self.enose_sensor.offline_mode else "HARDWARE"
         print("\n" + "=" * 60)
-        print(f"SMELL IDENTIFICATION ({mode})")
+        print(f"SMELL IDENTIFICATION ({acquisition_mode}; {mode})")
         print("=" * 60)
         try:
+            if mode not in {"row", "fast-window", "stable-window"}:
+                raise ValueError("Prediction mode must be row, fast-window or stable-window")
+            if not self.baseline.ensure(policy=baseline_policy or self.baseline_policy):
+                return False
             if self.enose_sensor.offline_mode:
                 smell_name = input("Simulation smell (default 'air'): ").strip() or "air"
                 self.enose_sensor.set_simulation_smell(smell_name)
 
-            reading = self.enose_sensor.read_single_measurement()
-            if not reading:
-                print("Failed to read sensor data")
-                return False
+            if mode != "row":
+                duration = window if window is not None else (15.0 if mode == "fast-window" else 60.0)
+                if mode == "fast-window" and not 3 < float(duration) <= 120:
+                    raise ValueError("Fast prediction window must be greater than 3 and at most 120 seconds")
+                if mode == "stable-window" and not 5 < float(duration) <= 300:
+                    raise ValueError("Stable prediction window must be greater than 5 and at most 300 seconds")
+                endpoint = (self.server_api.classify_fast_window if mode == "fast-window"
+                            else self.server_api.classify_stable_window)
+                result, err = self._collect_live_window(duration, endpoint)
+                if err:
+                    print(f"Classification failed: {err}")
+                    return False
+                self._display_prediction(result)
+                return True
+
+            self.enose_sensor._discard_legacy_pending_input()
+            reading = self._read_current_measurement()
             if len(reading) != N_FEATURES:
                 print(f"Warning: expected {N_FEATURES} features, got {len(reading)}")
 
@@ -390,17 +321,102 @@ class TrainingPipeline:
                 print(f"Classification failed: {err}")
                 return False
 
-            print(f"\nPredicted: {result.get('predicted_smell', '?')}")
-            print(f"Confidence: {result.get('confidence', 0):.3f}")
-            probs = result.get("probabilities", {})
-            if probs:
-                print("\nProbabilities:")
-                for smell, prob in sorted(probs.items(), key=lambda kv: kv[1], reverse=True):
-                    bar = "█" * int(prob * 20)
-                    print(f"  {smell:<15} {prob:.3f} {bar}")
+            self._display_prediction(result)
             return True
         except Exception as e:
             print(f"Identification error: {e}")
+            return False
+
+    @staticmethod
+    def _display_prediction(result):
+        print(f"\nPredicted: {result.get('predicted_smell', '?')}")
+        print(f"Confidence: {result.get('confidence', 0):.3f}")
+        for key in ("provisional", "stable", "accepted", "n_samples", "measurement_latency_seconds",
+                    "inference_compute_ms", "requested_window_seconds"):
+            if key in result:
+                print(f"{key}: {result[key]}")
+        probabilities = result.get("probabilities", result.get("all_probabilities", {}))
+        for smell, prob in sorted(probabilities.items(), key=lambda item: item[1], reverse=True):
+            print(f"  {smell:<15} {prob:.3f} {'█' * int(prob * 20)}")
+
+    def _read_current_measurement(self, timeout=3.0):
+        """Wait briefly for a delivered frame before trusting its acquisition identity."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            sample = self.enose_sensor.read_single_measurement()
+            if sample is not None:
+                metadata = self.enose_sensor.get_acquisition_metadata()
+                if metadata.get("valid") is False:
+                    raise ValueError("Acquisition is invalid; inspect the sensor before predicting")
+                error = resistance_sample_error(sample, metadata)
+                if error:
+                    raise ValueError(error)
+                if any(not math.isfinite(float(sample.get(name, float("nan"))))
+                       or float(sample[name]) < 0 for name in RESISTANCE_SENSORS):
+                    raise ValueError("Resistance readings must be finite and nonnegative")
+                age = metadata.get("sample_age_seconds")
+                if age is not None:
+                    limit = float(metadata.get("stale_after_seconds", 1.0))
+                    if (not math.isfinite(limit) or limit <= 0 or not math.isfinite(float(age))
+                            or float(age) < 0 or float(age) > limit):
+                        raise ValueError("Acquisition is stale; wait for fresh measurements")
+                return sample
+            time.sleep(0.05)
+        raise ValueError("No fresh sensor measurement arrived within 3 seconds; check the stream")
+
+    def _collect_live_window(self, window, endpoint):
+        from .live import LivePublisher
+
+        window = float(window)
+        if not math.isfinite(window) or not 2 <= window <= 300:
+            raise ValueError("Prediction/recovery window must be between 2 and 300 seconds")
+        self.enose_sensor._discard_legacy_pending_input()
+        # PCB metadata is intentionally incomplete until its first frame is
+        # delivered. Prime that frame before snapshotting the identity, rather
+        # than confusing initial delivery with a later board/configuration change.
+        self._read_current_measurement()
+        context = self._acquisition_context()
+        publisher = LivePublisher(self.enose_sensor, self.server_api.base_url,
+                                  rate_hz=5, classify=False, session_id=context[2])
+        try:
+            print(f"Collecting {window:g}s of fresh live measurements; keep acquisition settings unchanged.")
+            publisher.start()
+            time.sleep(window)
+            if self._acquisition_context() != context:
+                return None, "Acquisition changed during the window; capture a new baseline and retry"
+            if publisher.n_pushed < 2:
+                return None, publisher.last_error or "Too few measurements reached the server"
+            # Keep publishing while HTTP runs so teardown/network join latency
+            # cannot age an otherwise fresh window before the server reads it.
+            result, error = endpoint(window=window, session_id=context[2])
+            if self._acquisition_context() != context:
+                return None, "Acquisition changed during prediction; capture a new baseline and retry"
+            return result, error
+        finally:
+            publisher.stop()
+
+    def check_recovery(self, window=15.0) -> bool:
+        """Compare a fresh session window with its verified clean-air reference."""
+        try:
+            if not 3 < float(window) <= 120:
+                raise ValueError("Recovery window must be greater than 3 and at most 120 seconds")
+            info = self.baseline.check_model()
+            if info is None:
+                return False
+            if self.baseline.mode(info) == "none":
+                print("Recovery checking needs a clean-air reference; the active none-mode model "
+                      "does not maintain one. Classification does not require recovery capture.")
+                return False
+            if not self.baseline.ensure(policy="require-existing"):
+                return False
+            result, error = self._collect_live_window(window, self.server_api.recovery_status)
+            if error:
+                print(f"Recovery check failed: {error}")
+                return False
+            print(json.dumps(result, indent=2))
+            return True
+        except Exception as error:
+            print(f"Recovery check failed: {error}")
             return False
 
     def test_manual_22_feature_input(self) -> None:
@@ -411,6 +427,25 @@ class TrainingPipeline:
         print("Format: R1,...,R17 (17 values) OR R1,...,R17,T,H,CO2,H2S,CH2O (22 values)")
         print("Commands: 'generate' (synth sample), 'back' (exit)")
         print("-" * 60)
+
+        reference = input("Reference (training/live/back, default training): ").strip().lower() or "training"
+        if reference == "back":
+            return
+        if reference not in {"training", "live"}:
+            print("Reference must be training or live.")
+            return
+        if reference == "training":
+            print("OFFLINE DIAGNOSTIC: using the saved training reference, not today's clean air. "
+                  "This does not validate the hardware session.")
+        else:
+            try:
+                self.enose_sensor._discard_legacy_pending_input()
+                self._read_current_measurement()
+                if not self.baseline.ensure(policy=self.baseline_policy):
+                    return
+            except Exception as error:
+                print(f"Baseline check failed: {error}")
+                return
 
         while True:
             try:
@@ -427,8 +462,20 @@ class TrainingPipeline:
                 if not user_input:
                     continue
 
+                if reference == "live":
+                    # Operator entry can take arbitrarily long. Deliver a new
+                    # frame to refresh identity/configuration before the guard;
+                    # classify the entered values, never substitute that frame.
+                    self.enose_sensor._discard_legacy_pending_input()
+                    self._read_current_measurement()
+                    if not self.baseline.ensure(policy=self.baseline_policy):
+                        return
                 result, err = self.server_api.test_console_input(
-                    user_input, resistance_unit=getattr(self.enose_sensor, "resistance_unit", None))
+                    user_input, resistance_unit=getattr(self.enose_sensor, "resistance_unit", None),
+                    baseline_reference=reference,
+                    acquisition=self.enose_sensor.get_acquisition_metadata() if reference == "live" else None,
+                    session_id=getattr(self.enose_sensor, "client_session_id", None) if reference == "live" else None,
+                )
                 if err:
                     print(f"Failed: {err}")
                     continue
@@ -444,72 +491,9 @@ class TrainingPipeline:
                 print(f"Error: {e}")
 
     def learn_from_csv_file(self) -> bool:
-        print("\n" + "=" * 60)
-        print("CSV LEARNING")
-        print("=" * 60)
-        try:
-            csv_path = input("CSV file path: ").strip()
-            if not csv_path or not os.path.exists(csv_path):
-                print(f"File not found: {csv_path}")
-                return False
+        from .controls import ClientControls
 
-            target = input("Target column (default 'Gas name'): ").strip() or "Gas name"
-            plateau = input(
-                "Extract stable plateaus from timestamped recording? (y/n, default y): "
-            ).lower().strip() != "n"
-            training_profile = "plateau" if plateau else "raw"
-            backend_default = "balanced_rf"
-            classifier_backend = input(
-                f"Classifier (two_stage/balanced_rf/xgboost, default {backend_default}): "
-            ).strip().lower() or backend_default
-            baseline_mode = "logratio" if classifier_backend == "two_stage" else (
-                input("Baseline mode (none/delta/ratio/logratio, default logratio): ").strip().lower()
-                or "logratio"
-            )
-            snv = False
-            if classifier_backend != "two_stage":
-                snv = input("Apply SNV normalization? (y/n, default n): ").lower().strip() == "y"
-            use_aug = input("Use augmentation? (y/n, default n): ").lower().strip() == "y"
-            if classifier_backend == "two_stage":
-                use_aug = False
-            n_aug = 5 if use_aug else 0
-            if use_aug:
-                try:
-                    n_aug_in = input("Augmentations (default 5): ").strip()
-                    if n_aug_in:
-                        n_aug = int(n_aug_in)
-                except ValueError:
-                    n_aug = 5
-            lowercase = input("Lowercase labels? (y/n, default y): ").lower().strip() != "n"
-            merge_history = input(
-                "Merge with historical data? (y/n, default y; n replaces model): "
-            ).lower().strip() != "n"
-            stage_candidate = input(
-                "Train a candidate without replacing active model/history? (y/n, default y): "
-            ).lower().strip() != "n"
-
-            result, err = self.server_api.learn_from_csv(
-                csv_path,
-                target,
-                use_aug,
-                n_aug,
-                lowercase,
-                merge_history,
-                training_profile,
-                classifier_backend,
-                baseline_mode,
-                snv,
-                resistance_unit=getattr(self.enose_sensor, "resistance_unit", "ohm"),
-                stage_candidate=stage_candidate,
-            )
-            if err:
-                print(f"CSV learning failed: {err}")
-                return False
-            self.display_learning_feedback(result)
-            return True
-        except Exception as e:
-            print(f"CSV learning error: {e}")
-            return False
+        return ClientControls(self.server_api, self.enose_sensor).csv_training()
 
     def view_model_info(self) -> None:
         print("\n" + "=" * 60)
@@ -527,6 +511,11 @@ class TrainingPipeline:
         print(f"  type       : {result.get('model_type', '?')}")
         print(f"  fitted     : {result.get('is_fitted', False)}")
         print(f"  online     : {result.get('supports_online_learning', False)}")
+        drift = result.get("drift") or {}
+        print(f"  units      : {result.get('resistance_unit') or 'unverified'}")
+        print(f"  baseline   : {drift.get('baseline_mode', 'none')}")
+        print(f"  captured   : {drift.get('baseline_captured', False)}")
+        print(f"  air context: {result.get('baseline_context') or '(none)'}")
 
         fc = result.get("feature_configuration")
         if fc:

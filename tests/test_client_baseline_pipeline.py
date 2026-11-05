@@ -211,6 +211,244 @@ def test_baseline_ctrl_c_propagates_to_existing_client_lifecycle(monkeypatch, tm
     assert not api.baselines and not api.updates and "analyte_recording" not in events
 
 
+def _bind_baseline(cycle, sensor, api):
+    sensor.client_session_id = "same-session"
+    fingerprint, segment, session = cycle._acquisition_context()
+    api.info["drift"]["baseline_captured"] = True
+    api.info["baseline_context"] = {"fingerprint": fingerprint, "segment_id": segment,
+                                    "session_id": session}
+
+
+def test_existing_baseline_is_reused_only_in_matching_acquisition_context(monkeypatch, tmp_path):
+    cycle, sensor, api, _, _, _ = fixture_cycle(monkeypatch, tmp_path, answers=[])
+    _bind_baseline(cycle, sensor, api)
+    assert cycle.baseline.ensure(policy="require-existing")
+    assert not api.baselines and sensor.reads == 0
+    sensor.metadata["config"]["temp_setpoint_c"] = 310
+    assert not cycle.baseline.ensure(policy="require-existing")
+    assert not api.baselines and sensor.reads == 0
+
+
+@pytest.mark.parametrize("change", ["session", "segment", "server_restart"])
+def test_stale_baseline_never_satisfies_require_existing(monkeypatch, tmp_path, change):
+    cycle, sensor, api, _, _, _ = fixture_cycle(monkeypatch, tmp_path, answers=[])
+    _bind_baseline(cycle, sensor, api)
+    if change == "session":
+        sensor.client_session_id = "new-session"
+    elif change == "segment":
+        sensor.metadata["segment_id"] += 1
+    else:
+        api.info["drift"]["baseline_captured"] = False
+    assert not cycle.baseline.ensure(policy="require-existing")
+    assert not api.baselines
+
+
+def test_none_mode_needs_no_capture_even_with_require_existing(monkeypatch, tmp_path):
+    cycle, sensor, api, _, _, _ = fixture_cycle(monkeypatch, tmp_path, mode="none", answers=[])
+    assert cycle.baseline.ensure(policy="require-existing")
+    assert sensor.client_session_id and sensor.reads == 0 and not api.baselines
+
+
+def test_full_cycle_can_use_operator_selected_existing_baseline(monkeypatch, tmp_path):
+    cycle, sensor, api, _, _, saved = fixture_cycle(
+        monkeypatch, tmp_path, answers=["acetone", "yes", "yes"],
+    )
+    _bind_baseline(cycle, sensor, api)
+    cycle.baseline_policy = "require-existing"
+    assert cycle.run_training_cycle()
+    assert not api.baselines and saved == ["acetone"]
+
+
+@pytest.mark.parametrize("seconds", [0, 9.9, 301, float("nan"), float("inf")])
+def test_baseline_duration_rejects_unsafe_or_unbounded_capture(seconds):
+    from enose.client.baseline import BaselineManager
+
+    with pytest.raises(ValueError):
+        BaselineManager(None, None, seconds=seconds)
+
+
+def test_row_identification_requires_matching_baseline_and_passes_live_context(monkeypatch, tmp_path):
+    cycle, sensor, api, _, _, _ = fixture_cycle(monkeypatch, tmp_path, answers=[])
+    cycle.baseline_policy = "require-existing"
+    predictions = []
+    api.classify_smell = lambda sample, **context: (
+        predictions.append((sample, context)) or {"predicted_smell": "air", "confidence": .9}, None,
+    )
+    assert not cycle.identify_current_smell()
+    assert sensor.reads == 0 and not predictions
+    _bind_baseline(cycle, sensor, api)
+    assert cycle.identify_current_smell()
+    assert predictions[0][1]["session_id"] == sensor.client_session_id
+    assert predictions[0][1]["acquisition"] == sensor.get_acquisition_metadata()
+
+
+@pytest.mark.parametrize("reference", ["training", "live"])
+def test_manual_reference_is_explicit_and_never_borrows_live_context_for_training(monkeypatch, tmp_path, reference):
+    values = ",".join(["100000"] * 17)
+    cycle, sensor, api, _, _, _ = fixture_cycle(
+        monkeypatch, tmp_path, answers=[reference, values, "back"],
+    )
+    _bind_baseline(cycle, sensor, api)
+    requests = []
+    api.test_console_input = lambda text, **context: (
+        requests.append((text, context)) or {"predicted_smell": "air", "confidence": .9}, None,
+    )
+    cycle.test_manual_22_feature_input()
+    assert requests[0][0] == values
+    context = requests[0][1]
+    assert context["baseline_reference"] == reference
+    assert context["session_id"] == (sensor.client_session_id if reference == "live" else None)
+    assert context["acquisition"] == (sensor.get_acquisition_metadata() if reference == "live" else None)
+
+
+def test_manual_live_none_mode_primes_bootstrap_metadata_but_classifies_entered_values(monkeypatch, tmp_path):
+    values = ",".join(["123456"] * 17)
+    cycle, sensor, api, _, _, _ = fixture_cycle(
+        monkeypatch, tmp_path, mode="none", answers=["live", values, "back"],
+    )
+    original_metadata = sensor.get_acquisition_metadata
+    sensor.get_acquisition_metadata = lambda: original_metadata() if sensor.reads else {
+        "backend": "pcb", "resistance_unit": "ohm", "valid": False,
+    }
+    requests = []
+    api.test_console_input = lambda text, **context: (
+        requests.append((text, context)) or {"predicted_smell": "air", "confidence": .9}, None,
+    )
+    cycle.test_manual_22_feature_input()
+    assert sensor.reads >= 2
+    assert requests[0][0] == values
+    assert requests[0][1]["acquisition"]["device_id"] == "synthetic-board"
+    assert requests[0][1]["acquisition"]["valid"] is True
+
+
+def test_manual_live_rechecks_changed_configuration_after_operator_entry(monkeypatch, tmp_path):
+    values = ",".join(["123456"] * 17)
+    cycle, sensor, api, _, _, _ = fixture_cycle(monkeypatch, tmp_path, answers=[])
+    _bind_baseline(cycle, sensor, api)
+    cycle.baseline_policy = "require-existing"
+    replies = iter(["live", values])
+
+    def operator_entry(_prompt):
+        response = next(replies)
+        if response == values:
+            sensor.metadata["config"]["temp_setpoint_c"] = 310
+        return response
+
+    monkeypatch.setattr("builtins.input", operator_entry)
+    api.test_console_input = lambda *_args, **_kwargs: pytest.fail("Stale acquisition must not classify")
+    cycle.test_manual_22_feature_input()
+    assert sensor.reads >= 2 and not api.baselines
+
+
+def test_window_stops_publisher_and_rejects_changed_context_before_prediction(monkeypatch, tmp_path):
+    from enose.client import live
+
+    cycle, sensor, api, _, events, _ = fixture_cycle(monkeypatch, tmp_path, answers=[])
+    _bind_baseline(cycle, sensor, api)
+    api.base_url = "http://synthetic.invalid"
+
+    class Publisher:
+        n_pushed = 20
+        last_error = None
+
+        def __init__(self, used_sensor, url, **options):
+            assert used_sensor is sensor and options["session_id"] == sensor.client_session_id
+            assert options["classify"] is False
+
+        def start(self):
+            events.append("publisher_start")
+            sensor.metadata["segment_id"] += 1
+
+        def stop(self):
+            events.append("publisher_stop")
+
+    monkeypatch.setattr(live, "LivePublisher", Publisher)
+    endpoint = lambda **_: pytest.fail("Changed acquisition must not reach the prediction endpoint")
+    result, error = cycle._collect_live_window(15, endpoint)
+    assert result is None and "Acquisition changed" in error
+    assert events[0] == "publisher_start" and events[-1] == "publisher_stop"
+    assert events.count("publisher_stop") == 1
+
+
+def test_window_keeps_publishing_during_request_and_rejects_context_changed_in_flight(monkeypatch, tmp_path):
+    from enose.client import live
+
+    cycle, sensor, api, _, events, _ = fixture_cycle(monkeypatch, tmp_path, answers=[])
+    _bind_baseline(cycle, sensor, api)
+    api.base_url = "http://synthetic.invalid"
+
+    class Publisher:
+        n_pushed = 20
+        last_error = None
+
+        def __init__(self, *_args, **_options):
+            pass
+
+        def start(self):
+            events.append("publisher_start")
+
+        def stop(self):
+            events.append("publisher_stop")
+
+    def endpoint(**_options):
+        assert events == ["publisher_start"]
+        events.append("prediction")
+        sensor.metadata["segment_id"] += 1
+        return {"predicted_smell": "acetone"}, None
+
+    monkeypatch.setattr(live, "LivePublisher", Publisher)
+    result, error = cycle._collect_live_window(15, endpoint)
+    assert result is None and "Acquisition changed during prediction" in error
+    assert events == ["publisher_start", "prediction", "publisher_stop"]
+
+
+def test_first_pcb_window_primes_frame_before_binding_acquisition_context(monkeypatch, tmp_path):
+    from enose.client import live
+
+    cycle, sensor, api, clock, _, _ = fixture_cycle(monkeypatch, tmp_path, mode="none", answers=[])
+    api.base_url = "http://synthetic.invalid"
+    original_metadata = sensor.get_acquisition_metadata
+    original_read = sensor.read_single_measurement
+    sensor.get_acquisition_metadata = lambda: original_metadata() if sensor.reads >= 2 else {
+        "backend": "pcb", "resistance_unit": "ohm", "valid": False,
+    }
+
+    def delayed_first_read():
+        if sensor.reads == 0:
+            sensor.reads += 1
+            return None
+        return original_read()
+
+    sensor.read_single_measurement = delayed_first_read
+    assert cycle.baseline.ensure()
+
+    class Publisher:
+        n_pushed = 20
+        last_error = None
+
+        def __init__(self, *_args, **_options):
+            assert sensor.get_acquisition_metadata()["device_id"] == "synthetic-board"
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(live, "LivePublisher", Publisher)
+    result, error = cycle._collect_live_window(15, lambda **_: ({"predicted_smell": "air"}, None))
+    assert error is None and result["predicted_smell"] == "air"
+    assert clock.now >= 15.05
+
+
+def test_row_retries_first_frame_but_never_predicts_on_a_missing_stream(monkeypatch, tmp_path):
+    cycle, sensor, api, clock, _, _ = fixture_cycle(monkeypatch, tmp_path, mode="none", answers=[])
+    api.classify_smell = lambda *_args, **_options: pytest.fail("No frame must never reach classification")
+    sensor.read_single_measurement = lambda: None
+    assert not cycle.identify_current_smell()
+    assert 3 <= clock.now < 3.1
+
+
 def test_legacy_fresh_baseline_read_discards_backlogs_and_partial_numeric_fields():
     from enose.client.sensors import ENoseSensor
 
