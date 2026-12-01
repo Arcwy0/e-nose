@@ -30,8 +30,10 @@ from __future__ import annotations
 import datetime
 import copy
 import json
+import math
 import os
 import threading
+from contextlib import nullcontext
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -77,8 +79,20 @@ class SessionRecorder:
         with self._lock:
             return len(self._rows)
 
+    def pairing_times(self) -> list[tuple[int, int, float | None]]:
+        """NPZ row order: wall/read time and optional estimated PCB receipt age."""
+        with self._lock:
+            result = []
+            for row in self._rows:
+                acquisition = row.get("acquisition") or {}
+                age = acquisition.get("sample_age_seconds") if acquisition.get("backend") == "pcb" else None
+                if not isinstance(age, (int, float)) or not math.isfinite(age) or age < 0:
+                    age = None
+                result.append((round(row["t"] * 1e9), round(row["acquired_monotonic"] * 1e9), age))
+            return result
+
     # ── flush ─────────────────────────────────────────────────────────────
-    def save(self, path: Optional[str] = None) -> str:
+    def save(self, path: Optional[str] = None, *, exclusive: bool = False) -> str:
         """Serialize to .npz. Returns the resolved path.
 
         Intentionally tolerant of missing fields — an ``entry`` with no
@@ -122,8 +136,7 @@ class SessionRecorder:
             for r in rows
         ], dtype=str)
 
-        np.savez(
-            out,
+        arrays = dict(
             timestamps=timestamps,
             client_t=client_t,
             samples=samples,
@@ -143,6 +156,8 @@ class SessionRecorder:
             session_label=np.array(self.session_label),
             created_at=np.array(self._created_at),
         )
+        with (open(out, "xb") if exclusive else nullcontext(out)) as destination:
+            np.savez(destination, **arrays)
         print(
             f"[session] wrote {n} samples → {out} "
             f"(session_id={self.session_id or '?'}, label={self.session_label or '?'})"

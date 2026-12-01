@@ -9,7 +9,7 @@ from contextlib import contextmanager
 
 
 @contextmanager
-def sensor_lifecycle(sensor):
+def sensor_lifecycle(sensor, *, after_disconnect=None):
     previous = {}
     closing = False
 
@@ -38,7 +38,11 @@ def sensor_lifecycle(sensor):
     except KeyboardInterrupt:
         print("[shutdown] Interrupted; waiting for controlled heater shutdown")
     finally:
-        cleanup()
-        atexit.unregister(cleanup)
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
+        try:
+            cleanup()
+            if after_disconnect is not None:
+                after_disconnect()
+        finally:
+            atexit.unregister(cleanup)
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)

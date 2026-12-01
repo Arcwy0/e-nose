@@ -117,6 +117,10 @@ def build_parser() -> argparse.ArgumentParser:
                        "Also save a session recording to this .npz file "
                        "(works with --live or menu option 8)"
                    ))
+    p.add_argument("--record-camera", metavar="SOURCE",
+                   help="Save RGB + olfaction locally from a V4L2 device or RTSP URL; requires --live and --record-session")
+    p.add_argument("--camera-max-skew-ms", type=float, metavar="MS",
+                   help="Maximum absolute host time difference for an RGB/sensor pair (default 50 ms)")
     p.add_argument("--prediction-mode", choices=["row", "fast-window", "stable-window"],
                    help="Enable live predictions with this mode; --live-classify alone remains row mode")
     p.add_argument("--prediction-window", type=float,
@@ -227,8 +231,36 @@ def _change_rlow(sensor: ENoseSensor) -> None:
     print(f"RLOW set to {sensor.rlow:g}. It applies to subsequent hardware readings.")
 
 
+def _validate_camera_args(parser, args):
+    if args.record_camera is None:
+        if args.camera_max_skew_ms is not None:
+            parser.error("--camera-max-skew-ms requires --record-camera")
+        return
+    if not args.live or not args.record_session:
+        parser.error("--record-camera requires --live and --record-session PATH.npz")
+    if (args.offline or args.sensor_backend == "replay" or args.preflight or args.predict_csv
+            or args.live_classify or args.prediction_mode or args.prediction_output or args.live_baseline):
+        parser.error("--record-camera is for local hardware recording, not replay, diagnostics or inference")
+    if args.camera_max_skew_ms is None:
+        args.camera_max_skew_ms = 50.0
+    if not math.isfinite(args.camera_max_skew_ms) or not 0 < args.camera_max_skew_ms <= 1000:
+        parser.error("--camera-max-skew-ms must be finite, > 0 and <= 1000")
+    if not math.isfinite(args.live_rate) or args.live_rate < 0.5:
+        parser.error("RGB recording requires a finite --live-rate of at least 0.5 Hz")
+    from .camera_recording import CameraSource, recording_paths
+
+    try:
+        source = CameraSource.parse(args.record_camera)
+        recording_paths(args.record_session)
+        return source
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+
+
 def main() -> None:
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
+    camera_source = _validate_camera_args(parser, args)
     mode = "CSV DIAGNOSTIC" if args.predict_csv else "OFFLINE" if args.offline else args.sensor_backend.upper()
 
     print("=" * 80)
@@ -272,8 +304,21 @@ def main() -> None:
     if getattr(sensor, "backend", None) == "pcb":
         sensor.heater.configure(heater_policy)
     from .lifecycle import sensor_lifecycle
-    with sensor_lifecycle(sensor):
-        _run_client(args, sensor, server_api, webcam)
+    if args.record_camera:
+        from .camera_recording import prepare_rgb_recording
+
+        try:
+            capture, finalize = prepare_rgb_recording(
+                sensor, rate_hz=args.live_rate, record_path=args.record_session,
+                source=camera_source, max_skew_ms=args.camera_max_skew_ms,
+                session_label=args.live_label)
+            with sensor_lifecycle(sensor, after_disconnect=finalize):
+                _run_client(args, sensor, server_api, webcam, rgb_capture=capture)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"RGB recording failed: {exc}") from exc
+    else:
+        with sensor_lifecycle(sensor):
+            _run_client(args, sensor, server_api, webcam)
 
 
 def _preflight(args, sensor, server_api):
@@ -290,9 +335,7 @@ def _preflight(args, sensor, server_api):
         print(f"Diagnostic report: {path}")
 
 
-def _run_client(args, sensor, server_api, webcam):
-    mode = "OFFLINE" if args.offline else args.sensor_backend.upper()
-
+def _check_server(args, server_api):
     print("Testing server connection…")
     info, err = server_api.test_connection()
     if err:
@@ -301,7 +344,7 @@ def _run_client(args, sensor, server_api, webcam):
         # --live against a dead server is still useful (local plot only), so
         # we don't return here when --live is set.
         if not args.live and not args.preflight:
-            return
+            return False
     info = info if isinstance(info, dict) else {}
     print(f"Server: {info.get('message', 'OK')} v{info.get('version', '?')}")
     cfg = info.get("sensor_configuration", {})
@@ -313,9 +356,20 @@ def _run_client(args, sensor, server_api, webcam):
     backend = models.get("smell_classifier_backend")
     if backend:
         print(f"  backend         : {backend}")
+    return True
+
+
+def _run_client(args, sensor, server_api, webcam, *, rgb_capture=None):
+    mode = "OFFLINE" if args.offline else args.sensor_backend.upper()
+    if args.record_camera:
+        print("RGB recording saves locally; no e-nose server connection or inference.")
+    elif not _check_server(args, server_api):
+        return
 
     print(f"\nConnecting sensors ({mode.lower()})…")
     if not sensor.connect():
+        if args.record_camera:
+            raise SystemExit("Sensor connection failed; RGB recording did not start")
         print("Sensor connection failed" + (" — try --offline" if not args.offline else ""))
         return
 
@@ -330,7 +384,10 @@ def _run_client(args, sensor, server_api, webcam):
 
     # Fast path: --live skips the menu entirely.
     if args.live:
-        _launch_live(args, sensor)
+        if rgb_capture is not None:
+            rgb_capture()
+        else:
+            _launch_live(args, sensor)
         return
 
     # Camera is opened lazily when menu option 1 or 2 is selected.
