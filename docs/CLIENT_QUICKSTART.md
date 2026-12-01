@@ -1,4 +1,4 @@
-# E-Nose — Client quickstart (3.3.0)
+# E-Nose — Client quickstart (3.4.0)
 
 For synchronized RGB and e-nose **dataset collection without a server**, use the
 [AgiBot D1 Max recording guide](ORIN_RGB_RECORDING.md#agibot-d1-max-primary-workflow).
@@ -17,9 +17,8 @@ are documented in the client README.
 [Client-only training and CSV format](CLIENT_TRAINING.md). It gives the exact
 menu-5 answers, required unit/label columns, examples and the return to menu 1.
 
-**Updated source required:** the published 3.3.0 wheel does not include the new
-shared baseline handling, row/window selection or client deployment controls.
-Use an updated checkout for these features; see the [full procedure](CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
+Use **3.4.0 on both server and client** for shared baseline handling, row/window
+selection, and client deployment controls. See the [full procedure](CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
 
 ## Browser only — no installation
 

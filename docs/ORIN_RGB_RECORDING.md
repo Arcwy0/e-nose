@@ -16,7 +16,8 @@ Use the lab-approved e-nose power and mounting arrangement. Connect the PCB to t
 
 ### 2. Build the client, then check the PCB before warm-up
 
-From the updated repository root on the recorder host:
+From the repository root on the recorder host (release `v3.4.0` or newer).
+Use a checkout for Docker Compose; the wheel contains the client, not the Compose files.
 
 ```bash
 uname -m                                  # aarch64 on the Orin NX

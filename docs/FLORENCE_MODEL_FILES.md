@@ -156,7 +156,7 @@ The camera client also unwraps the `/predict/object` response's `result` field
 and draws polygon regions as well as boxes. Update both server and client;
 restart a bind-mounted Docker server after updating source. Rebuild custom
 images that copy source. These detection fixes do not change dependency pins
-or model weights. The current release 3.3.0 retains them.
+or model weights. Release 3.4.0 retains them.
 
 A successful caption-only startup check does not test localization-token
 parsing. Check object detection on a visible bottle with `bottle` or `vial`.

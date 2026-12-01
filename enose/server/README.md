@@ -1,8 +1,8 @@
 # enose/server — FastAPI Server
 
-Current source adds explicit manual prediction references and shared client
-row/window workflows beyond the published 3.3.0 wheel. Update **both** server
-and client source; an older server may ignore the new request fields. See the
+Version 3.4.0 supports explicit manual prediction references and client
+row/window workflows. Update **both** server and client; an older server may
+ignore the new request fields. See the
 [integration guide](../../docs/SERVER_CLIENT_GUIDE.md) and
 [complete client reference](../client/README.md#complete-cli-reference).
 

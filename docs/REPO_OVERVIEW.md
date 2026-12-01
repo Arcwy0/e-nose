@@ -1,12 +1,12 @@
 # E-Nose — Repository Overview
 
 A map of what lives in this repo, what each part does, how to run it, and the
-known limitations. Current operational reference: **3.3.0 plus current source**. Written for the
-robotic-olfaction stack (electronic nose + Unitree Go-1 + Florence-2 VLM).
+known limitations. Current operational reference: **3.4.0**. The D1 Max is the
+primary dataset collection platform, with optional Lynx and Unitree workflows.
 
-The current source adds shared baseline handling, row/fast/stable prediction
-modes, offline diagnostic references and client training/deployment controls.
-These are not in the published 3.3.0 wheel. Update server and client together;
+Version 3.4.0 adds shared baseline handling, row/fast/stable prediction modes,
+offline diagnostics, client training/deployment controls, and paired USB/RTSP
+recording. Update server and client together;
 see [all flags and menus](../enose/client/README.md#complete-cli-reference).
 
 For deeper docs see: [`SETUP.md`](SETUP.md), [`SERVER_CLIENT_GUIDE.md`](SERVER_CLIENT_GUIDE.md),
@@ -154,11 +154,10 @@ Install the server lock (see `SETUP.md`): `pip install -r requirements-server.tx
 then `pip install --no-deps -e .`. Docker and uv use the same complete pins.
 Client-only = `pip install -e ".[client]"` in a separate environment.
 
-Prebuilt client wheel for Windows colleagues: `enose-3.3.0-py3-none-any.whl`
+Prebuilt client wheel for Windows colleagues: `enose-3.4.0-py3-none-any.whl`
 from [GitHub Releases](https://github.com/Arcwy0/e-nose/releases/latest).
 → see [`CLIENT_WINDOWS_INSTALL.md`](CLIENT_WINDOWS_INSTALL.md).
-That wheel predates the latest prediction/reference controls; use the updated
-checkout/module for those controls until a new wheel is published.
+The Docker recording recipes require a matching source checkout.
 
 ---
 

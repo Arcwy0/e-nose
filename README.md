@@ -72,11 +72,11 @@ CUDA extension installation is described in [`docs/SETUP.md`](docs/SETUP.md#flas
 
 For an existing installation, create a fresh environment from the lock rather
 than upgrading individual ML libraries.
-Use [release v3.3.0](https://github.com/Arcwy0/e-nose/releases/tag/v3.3.0) for
-PCB acquisition, configurable monitored heating, backend-aware preflight,
-CSV previews, and staged model deployment. It retains the v3.2.2 Florence fixes.
-Update both server and client; the dependency lock is unchanged. Older wheels
-do not contain the new PCB workflow.
+Use [release v3.4.0](https://github.com/Arcwy0/e-nose/releases/tag/v3.4.0) for
+synchronized USB/RTSP recording, integrated clean-air capture, client
+prediction modes, CSV diagnostics, and model deployment controls. Use the
+matching server and client versions. The server dependency lock is unchanged.
+Docker Compose recipes are in the release checkout, not in the wheel.
 
 Florence weights, trained smell models, and experimental datasets are separate
 from the wheel and source checkout. Follow the [download instructions](docs/SETUP.md#3-florence-2-large-model-files)
@@ -237,11 +237,10 @@ operating temperature and collect a separate 60-second baseline before the
 analyte. Learning proceeds only after the server accepts it; mode `none` skips
 this step. No browser or manual HTTP request is needed. See
 [the client-only procedure](docs/CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
-The current source also shares baseline handling across menu 3 and Live, adds
+Version 3.4.0 also shares baseline handling across menu 3 and Live, adds
 menu 14 for capture and menu 15 for recovery, and skips capture for `none` models.
 `--baseline-policy auto` prompts for verified air when needed; `require-existing`
-never prompts and does not bypass calibration. These improvements are not in the
-published **3.3.0 wheel**. `--live-baseline` remains plot-only.
+never prompts and does not bypass calibration. `--live-baseline` remains plot-only.
 For menu 1, `require-existing` reuses a matching current-session baseline instead
 of requesting the default fresh capture; capture first with menu 14 if needed.
 

@@ -1,7 +1,6 @@
 # enose/client — Client commands and options
 
-Reference for **3.3.0 plus the current source client improvements**. The published
-3.3.0 wheel does not include the new baseline/prediction/deployment controls. The hardware/API client runs separately from the
+Reference for **3.4.0**. The hardware/API client runs separately from the
 server; it needs neither Torch, Florence weights nor a GPU. Install it using
 [Client quickstart](../../docs/CLIENT_QUICKSTART.md) or the
 [Windows wheel guide](../../docs/CLIENT_WINDOWS_INSTALL.md).
@@ -11,9 +10,8 @@ server; it needs neither Torch, Florence weights nor a GPU. Install it using
 have no repository `scripts/` directory. Run `enose-client --help` to check
 which options your installed version supports.
 
-Update the server source too: older servers may ignore `baseline_reference` or
-omit `baseline_context`. The version banner is still 3.3.0, so verify the new
-flags and response fields rather than relying on that banner alone.
+Use the matching server version: older servers may ignore `baseline_reference`
+or omit `baseline_context`.
 
 ## Choose an acquisition source
 
@@ -259,8 +257,7 @@ server with the same acquisition/session identity and proceeds only when
 `applied: true`. Failed capture or observed identity changes stop learning.
 Mode `none` explicitly skips this step. Heater controls are unchanged.
 See [the complete baseline procedure](../../docs/CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
-Local `--live-baseline` never substitutes for a server baseline. The published
-3.3.0 wheel still requires the older API/UI baseline workflow.
+Local `--live-baseline` never substitutes for a server baseline.
 
 Menu 5 and browser Train support extraction preview, row annotations, recording
 date/identity and plateau parameters. Menu 17 and Model Info support paired

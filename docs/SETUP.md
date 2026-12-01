@@ -1,14 +1,12 @@
 # Setup Guide — From Clone to First Classification
 
-This guide covers release **3.3.0** and the current `main` branch. Install the
+This guide covers release **3.4.0** and the current `main` branch. Install the
 server and hardware client in **separate environments**. The server lock uses
 headless OpenCV; the client uses desktop OpenCV.
 
-Use updated **server and client source together** for the latest baseline,
-prediction-mode and diagnostic-reference controls. The published 3.3.0 wheel
-predates them; the unchanged version banner is not a feature check. From the
-updated checkout, run the package module and confirm `--help` includes
-`--prediction-mode`. See the [integration contract](SERVER_CLIENT_GUIDE.md#manual-prediction-reference-contract).
+Use **server and client 3.4.0 together** for baseline, prediction-mode and
+diagnostic-reference controls. Confirm client `--help` includes `--prediction-mode`.
+See the [integration contract](SERVER_CLIENT_GUIDE.md#manual-prediction-reference-contract).
 
 For wheel-only Windows client installation see
 [CLIENT_WINDOWS_INSTALL.md](CLIENT_WINDOWS_INSTALL.md). For an existing
@@ -255,7 +253,6 @@ photo and, with default `auto`, captures a separate clean-air baseline (default 
 after detection, before analyte recording. Confirm verified clean air only after
 recovery and temperature stabilization; rejected capture stops learning. No
 browser or manual API command is required. See the [complete client procedure](CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
-These source improvements are not included in the published 3.3.0 wheel.
 Standalone Live and menu 3 now share the same baseline manager: default
 `--baseline-policy auto` prompts for verified air only when the active relative
 model needs it; `none` skips capture. `require-existing` never prompts and does

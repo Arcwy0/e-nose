@@ -1,6 +1,6 @@
 # Migrating the project to another PC
 
-Release **3.3.0** separates public source/package installation from private
+Release **3.4.0** separates public source/package installation from private
 experimental state. GitHub and the wheel do not include model weights, recorded
 sessions, private datasets, credentials, or the learned classifier.
 
@@ -64,13 +64,13 @@ git switch main
 ```
 
 For an exact release checkout instead of current main, use `git switch --detach
-v3.3.0`. The old `idea_1_refinement` branch is not required.
+v3.4.0`. The old `idea_1_refinement` branch is not required.
 
 Client-only machines can install
-[`enose-3.3.0-py3-none-any.whl`](https://github.com/Arcwy0/e-nose/releases/tag/v3.3.0)
+[`enose-3.4.0-py3-none-any.whl`](https://github.com/Arcwy0/e-nose/releases/tag/v3.4.0)
 without a checkout. Follow [CLIENT_WINDOWS_INSTALL.md](CLIENT_WINDOWS_INSTALL.md)
 for download/checksum checks, uv installation and installed commands.
-Repository `scripts/` helpers are not included in the wheel.
+Repository `scripts/` helpers and Docker Compose recipes are not included in the wheel.
 
 Git LFS only retrieves deliberately tracked artifacts. Ignored Florence weights
 and experimental files do not appear after `git lfs pull`.

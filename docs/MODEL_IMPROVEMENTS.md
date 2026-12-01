@@ -109,8 +109,8 @@ Default menu 1 captures fresh air each cycle; `require-existing` instead stops
 or reuses an already matching capture without prompting. `none` models skip
 capture. `--baseline-seconds` controls air collection, independently of
 `--prediction-window`, `--prediction-interval` and plot `--live-window`.
-These source improvements are not in the published 3.3.0 wheel; update both
-server and client. The browser alternative remains below.
+These controls are included in 3.4.0; update both server and client. The browser
+alternative remains below.
 
 A baseline-relative model needs a baseline from the **same session**:
 

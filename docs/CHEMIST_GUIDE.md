@@ -1,10 +1,9 @@
-# Browser guide for e-nose experiments (3.3.0 plus current source)
+# Browser guide for e-nose experiments (3.4.0)
 
 A maintainer must start the server and give you its private base URL, for
 example `http://LAB_SERVER:8016`. Open `<SERVER_URL>/ui`. Florence is optional
 for smell-only work; the browser cannot open USB ports or enable the heater.
-The reference selector described below requires updated server/client source;
-the published 3.3.0 wheel does not contain the latest controls.
+The reference selector described below is available with server 3.4.0.
 
 ## Classify one sample
 

@@ -7,9 +7,9 @@ The old standalone `client_server.py` remains a legacy implementation; use the
 package client for the new backend. This workflow is included in release 3.3.0;
 previously published 3.2.2 wheels do not include it.
 
-The newer **source client** adds shared baseline capture, row/fast/stable
-prediction selection, CSV preview/diagnostics and candidate-management controls;
-the published 3.3.0 wheel does not contain these improvements.
+Version **3.4.0** adds shared baseline capture, row/fast/stable prediction
+selection, CSV preview/diagnostics, candidate management, and paired USB/RTSP
+recording. See the [dataset collection guide](ORIN_RGB_RECORDING.md).
 See [client-only baseline capture](CLIENT_TRAINING.md#6-full-training-cycle-capture-clean-air-in-the-client).
 
 ## Select acquisition

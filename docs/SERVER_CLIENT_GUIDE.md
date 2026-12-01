@@ -1,14 +1,11 @@
-# Server + client integration guide (3.3.0 plus current source)
+# Server + client integration guide (3.4.0)
 
 The server runs Florence-2 and the smell classifier; the acquisition client
 owns USB, camera and heater monitoring. They communicate over HTTP. A server
 restart cannot switch off a heater attached to another PC.
 
-The prediction/reference controls below require the updated **server and client
-source together**; the published 3.3.0 wheel lacks them. Run the source module
-from the updated checkout to avoid accidentally launching an older installed
-client. The unchanged version banner alone cannot distinguish these builds.
-Check `--help` for `--prediction-mode`; updated model info exposes
+Use **server and client 3.4.0 together** for the prediction/reference controls.
+Check client `--help` for `--prediction-mode`; model info exposes
 `baseline_context`, and manual predictions return `baseline_reference`.
 
 ## Installation and entry points

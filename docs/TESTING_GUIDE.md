@@ -54,7 +54,7 @@ the host's default NVIDIA runtime. Never mix live deployment files with test out
 | NPZ recording/replay | Connect an initially empty recorder; support R-only input, per-row errors and saved-training-reference replay |
 | Slow network / shutdown | Raw capture remains independent; pending work is explicitly cancelled and late callbacks cannot write finalized output |
 
-The current source qualification passed **160 tests** in an isolated CPU Docker
+The baseline/prediction workflows were checked in an isolated CPU Docker
 container. Real loopback HTTP exercised all three modes with `none` and
 `logratio`; command-level tests exercised supplier replay, CSV/NPZ recording,
 every-row CSV diagnostics and NPZ replay without altering a live baseline.
@@ -64,10 +64,10 @@ Torch, sklearn, imblearn, xgboost, transformers and FastAPI unavailable.
 
 These are software/data-integrity checks, not a fresh chemical-recognition
 benchmark, native Windows/GUI qualification or physical USB/heater validation.
-The published 3.3.0 wheel does not contain the latest source changes. The
-focused integrity tests are in `tests/test_client_baseline_pipeline.py`,
+The focused integrity tests are in `tests/test_client_baseline_pipeline.py`,
 `tests/test_live_prediction_integrity.py`, `tests/test_client_management_integrity.py`
-and `tests/test_manual_reference_integrity.py`.
+and `tests/test_manual_reference_integrity.py`. Paired USB/RTSP recording and
+shutdown invariants are covered in `tests/test_camera_recording.py`.
 
 This guide walks through every check that's actually possible *with what the codebase currently implements*. Stages skipped: anything that depends on Jetson-side ROS2 adapters (`enose.robot.ros2.*` is still a skeleton; see [`NEXT_STEPS.md`](NEXT_STEPS.md) §3) and Idea-2 plume tracing.
 

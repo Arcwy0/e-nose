@@ -1,8 +1,8 @@
 # Train the first PCB model through the client — CSV format and recovery
 
 This guide describes the client script without using the browser UI.
-The shared baseline, prediction and deployment controls below require the
-**updated source client**; the published **3.3.0 wheel does not include them**. Use this guide before menu 1
+The shared baseline, prediction and deployment controls below require
+**3.4.0 on the server and client**. Use this guide before menu 1
 on a fresh server, or after an error about
 unverified historical resistance units. Installation is in
 [CLIENT_QUICKSTART.md](CLIENT_QUICKSTART.md); all flags are in the
@@ -239,7 +239,7 @@ Menu 14 captures explicitly; menu 15 checks recovery.
 
 ## 6. Full training cycle: capture clean air in the client
 
-**Requires the updated source client; not included in the published 3.3.0 wheel.**
+**Use client and server 3.4.0 or later.**
 No browser, live-stream session, second terminal or manual HTTP request is needed
 for this menu-1 workflow. Start with a fitted active model and verified units
 matching the connected sensor. Menu 1 checks those prerequisites before taking
@@ -291,8 +291,8 @@ connection segment/session, a rejected server baseline or an interrupted capture
 stop the cycle without submitting an analyte update. Recover/recheck clean air
 and start menu 1 again; do not loosen gates merely to accept unstable data.
 
-The original 3.3.0 wheel has no integrated capture step. Update the client source
-before using this procedure; `--live-baseline` is not a workaround because it
+The original 3.3.0 wheel has no integrated capture step. Upgrade before using
+this procedure; `--live-baseline` is not a workaround because it
 only subtracts an initial value on the local plot.
 
 ## 7. Errors and expected results
