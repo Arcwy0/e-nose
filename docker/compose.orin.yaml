@@ -1,0 +1,46 @@
+services:
+  recorder:
+    image: enose-client:orin-arm64
+    platform: linux/arm64
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile-client
+    init: true
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 5m
+    working_dir: /workspace/outputs
+    environment:
+      PYTHONPATH: /workspace/repo
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ..:/workspace/repo:ro
+      - type: bind
+        source: ${ENOSE_ORIN_OUTPUTS:?Set ENOSE_ORIN_OUTPUTS to a writable host directory}
+        target: /workspace/outputs
+        bind:
+          create_host_path: false
+    devices:
+      - ${ENOSE_ORIN_SERIAL:?Set ENOSE_ORIN_SERIAL to the e-nose serial device}:/dev/enose:rw
+      - ${ENOSE_ORIN_RGB:?Set ENOSE_ORIN_RGB to the RealSense RGB video node}:/dev/video0:rw
+    command:
+      - python
+      - -u
+      - -m
+      - enose.client.main
+      - --sensor-backend
+      - pcb
+      - --port_enose
+      - /dev/enose
+      - --resistance-unit
+      - ohm
+      - --heater-control
+      - external
+      - --live
+      - --record-camera
+      - /dev/video0
+      - --record-session
+      - /workspace/outputs/${ENOSE_ORIN_RUN:?Set ENOSE_ORIN_RUN to a unique run ID}.npz
+      - --camera-max-skew-ms
+      - "${ENOSE_ORIN_MAX_SKEW_MS:-50}"
