@@ -1,5 +1,9 @@
 # E-Nose — Client quickstart (3.3.0)
 
+For synchronized RGB and e-nose **dataset collection without a server**, use the
+[AgiBot D1 Max recording guide](ORIN_RGB_RECORDING.md#agibot-d1-max-primary-workflow).
+It also describes the optional DEEP Robotics Lynx and Unitree/USB RealSense workflows.
+
 Use this guide to connect a sensor/camera to an existing lab server. Hosting
 that server is a separate installation: see [SETUP.md](SETUP.md). Keep client
 and server environments separate.

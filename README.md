@@ -1,6 +1,6 @@
 # E-Nose — Vision + Smell Multimodal Classification
 
-A robotic olfaction system combining a **Florence-2** vision model with a **17-channel electronic nose**, with five optional environmental channels. Runs on a Unitree Go-1 robot dog; smell models can use R1–R17 only.
+A robotic olfaction system combining **Florence-2** vision with a **17-channel electronic nose** and five optional environmental channels. Smell models can use R1–R17 only. The **AgiBot D1 Max** is the primary target for paired RGB and e-nose dataset collection; Unitree Go-1 and DEEP Robotics Lynx remain optional platforms.
 
 ## Architecture
 
@@ -20,6 +20,8 @@ A robotic olfaction system combining a **Florence-2** vision model with a **17-c
 ```
 
 ## Quick start
+
+**Collect a dataset:** Start with the [AgiBot D1 Max front-camera workflow](docs/ORIN_RGB_RECORDING.md#agibot-d1-max-primary-workflow). It pairs the built-in RTSP camera with the USB e-nose using the [D1 Max Docker preset](docker/compose.d1-max.yaml). No model server or robot motion commands are required. The same guide covers the optional Lynx and USB RealSense setups.
 
 > **First time on this machine?** Read [`docs/SETUP.md`](docs/SETUP.md) —
 > it walks through isolated environments, locked installation, Florence-2 download, and

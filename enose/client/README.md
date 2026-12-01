@@ -164,8 +164,9 @@ firmware documents no host-loss watchdog. See
 | `--record-camera SOURCE` | omitted | With `--live --record-session`, record RGB and e-nose pairs from a V4L2 device or an `rtsp://` URL. Saved locally; no e-nose server or inference |
 | `--camera-max-skew-ms MS` | `50` in RGB mode | Maximum absolute software timestamp difference for a pair; `0 < MS ≤ 1000` |
 
-See the [RGB + e-nose dataset guide](../../docs/ORIN_RGB_RECORDING.md) for the
-Lynx front camera over RTSP and the offline USB RealSense workflow.
+Start with the [AgiBot D1 Max dataset workflow](../../docs/ORIN_RGB_RECORDING.md#agibot-d1-max-primary-workflow)
+for the built-in front camera over RTSP. The guide also covers the optional
+DEEP Robotics Lynx RTSP and offline Unitree/USB RealSense setups.
 
 Local acquisition/recording runs before HTTP. A bounded latest-sample queue
 prevents slow HTTP from blocking it; skipped network frames remain locally
