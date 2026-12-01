@@ -161,6 +161,11 @@ firmware documents no host-loss watchdog. See
 | `--headless` | off | No local plot; print predictions/errors and publish to server. Agg also selects headless behavior |
 | `--prediction-confirmations N` | `2` | Consecutive matching network predictions before local confirmation; adds delay |
 | `--record-session PATH` | omitted | Save canonical readings to NPZ with live mode or menu 8 |
+| `--record-camera SOURCE` | omitted | With `--live --record-session`, record RGB and e-nose pairs from a V4L2 device or an `rtsp://` URL. Saved locally; no e-nose server or inference |
+| `--camera-max-skew-ms MS` | `50` in RGB mode | Maximum absolute software timestamp difference for a pair; `0 < MS ≤ 1000` |
+
+See the [RGB + e-nose dataset guide](../../docs/ORIN_RGB_RECORDING.md) for the
+Lynx front camera over RTSP and the offline USB RealSense workflow.
 
 Local acquisition/recording runs before HTTP. A bounded latest-sample queue
 prevents slow HTTP from blocking it; skipped network frames remain locally
