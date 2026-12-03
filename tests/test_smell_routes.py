@@ -46,6 +46,52 @@ def test_console_accepts_resistance_only_input(monkeypatch):
                for name in ENVIRONMENTAL_SENSORS)
 
 
+def test_classification_reuses_forest_probabilities_and_preserves_legacy_labels(monkeypatch):
+    pytest.importorskip("imblearn")
+    from sklearn.ensemble import RandomForestClassifier
+
+    from enose.classifier import BalancedRFClassifier
+    from enose.server import state
+    from enose.server.routes.smell import classify_smell
+    from enose.server.schemas import SensorData
+
+    sample = SensorData(**dict.fromkeys(RESISTANCE_SENSORS, 100.0))
+    clf = BalancedRFClassifier()
+    clf.is_fitted = True
+    clf.classes_ = np.asarray(["ethanol", "air"])
+    calls = []
+
+    class LegacyEstimator:
+        classes_ = np.asarray(["air", "ethanol"])
+
+        def predict(self, features):
+            return ["ethanol"]
+
+        def predict_proba(self, features):
+            calls.append(features)
+            return np.asarray([[0.8, 0.2]])
+
+    monkeypatch.setattr(state, "smell_classifier", clf)
+    clf.model = LegacyEstimator()
+    legacy = asyncio.run(classify_smell(sample))
+    assert legacy["predicted_smell"] == "ethanol"
+    assert legacy["probabilities"] == {"ethanol": 0.2, "air": 0.8}
+    assert legacy["ood"]["available"]
+    assert len(calls) == 1
+
+    clf.model = RandomForestClassifier(n_jobs=-1)
+    clf.model.classes_ = LegacyEstimator.classes_
+    monkeypatch.setattr(clf.model, "predict_proba", LegacyEstimator().predict_proba)
+    state.set_classifier(clf)
+    forest = asyncio.run(classify_smell(sample))
+    assert clf.model.n_jobs == 1
+    assert clf.config.n_jobs == -1
+    assert forest["predicted_smell"] == "air"
+    assert forest["probabilities"] == legacy["probabilities"]
+    assert forest["ood"] == legacy["ood"]
+    assert len(calls) == 2
+
+
 def test_live_baseline_and_stable_window_classification(monkeypatch):
     pytest.importorskip("fastapi")
 

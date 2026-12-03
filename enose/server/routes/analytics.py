@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, List
 
 import time
@@ -30,7 +31,7 @@ async def visualize_data() -> Dict[str, Any]:
             "message": f"Generated {len(names)} visualizations",
             "plots": names,
             "base_url": f"/{DATA_DIR}/",
-            "full_urls": [f"/{DATA_DIR}/{p}" for p in names],
+            "full_urls": [f"/{DATA_DIR}/{Path(path).as_posix()}" for path in plots.values()],
             "feature_info": {
                 "total_features": 22,
                 "resistance_sensors": len(RESISTANCE_SENSORS),

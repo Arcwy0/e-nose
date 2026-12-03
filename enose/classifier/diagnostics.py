@@ -7,7 +7,7 @@ out-of-distribution inputs in predict_with_ood().
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 import numpy as np
 import pandas as pd
@@ -81,4 +81,56 @@ def diagnose(
         "nearest_centroid_L2": nearest_centroid_distances(row, class_centroids, features=features),
         "classes": list(map(str, classes)),
         "probs": probs.tolist() if hasattr(probs, "tolist") else list(probs),
+    }
+
+
+def reliability_bins(
+    y_true: Iterable,
+    y_pred: Iterable,
+    confidences: Iterable[float],
+    n_bins: int = 10,
+) -> Dict[str, Any]:
+    """Bin (conf, correct) and return per-bin accuracy + mean-conf + support.
+
+    Bins are equal-width over [0, 1]. Empty bins land as NaN so the plot
+    can skip them without drawing a misleading zero.
+    """
+    y_true = np.asarray(list(y_true))
+    y_pred = np.asarray(list(y_pred))
+    conf = np.asarray(list(confidences), dtype=float)
+    correct = (y_true == y_pred).astype(float)
+
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    mids = 0.5 * (edges[:-1] + edges[1:])
+    bin_acc = np.full(n_bins, np.nan)
+    bin_conf = np.full(n_bins, np.nan)
+    bin_n = np.zeros(n_bins, dtype=int)
+
+    # Use searchsorted on the right so p=1.0 lands in the last bin.
+    idx = np.clip(np.searchsorted(edges, conf, side="right") - 1, 0, n_bins - 1)
+    for b in range(n_bins):
+        mask = idx == b
+        bin_n[b] = int(mask.sum())
+        if bin_n[b] > 0:
+            bin_acc[b] = correct[mask].mean()
+            bin_conf[b] = conf[mask].mean()
+
+    # ECE = sum_b (n_b / N) * |acc_b - conf_b|, skipping empty bins.
+    total = bin_n.sum()
+    if total > 0:
+        valid = ~np.isnan(bin_acc)
+        ece = float(
+            ((bin_n[valid] / total) * np.abs(bin_acc[valid] - bin_conf[valid])).sum()
+        )
+    else:
+        ece = float("nan")
+
+    return {
+        "edges": edges.tolist(),
+        "midpoints": mids.tolist(),
+        "bin_accuracy": bin_acc.tolist(),
+        "bin_confidence": bin_conf.tolist(),
+        "bin_count": bin_n.tolist(),
+        "n_samples": int(total),
+        "ece": ece,
     }

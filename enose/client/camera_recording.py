@@ -69,12 +69,16 @@ class FrameTime:
 
 
 def recording_paths(path: str) -> tuple[Path, Path]:
+    from .recording_journal import check_recording_output
+
     npz = Path(path)
     if npz.suffix != ".npz":
         raise ValueError("Camera recording requires --record-session with a .npz filename")
     rgb = npz.with_name(f"{npz.stem}-rgb")
-    if os.path.lexists(npz) or os.path.lexists(rgb):
-        raise ValueError("NPZ or RGB output already exists; choose a new run filename")
+    try:
+        check_recording_output(npz)
+    except FileExistsError as exc:
+        raise ValueError(str(exc)) from exc
     return npz, rgb
 
 
@@ -104,6 +108,13 @@ def write_pairs(path: Path, sensor_times, frames: list[FrameTime], max_skew_ns: 
                 writer.writerow([row, wall, poll, clock, source, "", "", "", "", "unmatched"])
     return {"matched": matched, "unmatched": len(sensor_times) - matched,
             "max_abs_matched_delta_ms": max_abs_delta / 1e6 if matched else None}
+
+
+def pairing_coverage(matched: int | None, sensor_rows: int) -> dict:
+    if matched is None or sensor_rows == 0:
+        return {"status": "unavailable", "fraction": None}
+    status = "full" if matched == sensor_rows else "partial" if matched else "none"
+    return {"status": status, "fraction": matched / sensor_rows}
 
 
 class RGBWriter:
@@ -173,29 +184,27 @@ def prepare_rgb_recording(sensor, *, rate_hz: float, record_path: str, source: C
                           max_skew_ms: float, session_label: str | None):
     """Reserve outputs and return capture/finalize callbacks; no hardware I/O here."""
     from .live import LivePublisher
-    from .session import SessionRecorder
+    from .recording_journal import SensorJournal, load_journal, reserve_recording_output
 
     npz, root = recording_paths(record_path)
-    root.mkdir(parents=True)  # Reserve the session; never reuse an existing directory.
+    with reserve_recording_output(npz):
+        root.mkdir()
     (root / "frames").mkdir()
     camera = RGBWriter(root, source)
-    sensor_log = SessionRecorder(str(npz), session_label=session_label)
     last_sensor_at = 0
-    input_lock = threading.Lock()
-    accepting_samples = True
+    inputs_stopped = threading.Event()
 
     def record_sensor(entry):
         nonlocal last_sensor_at
-        with input_lock:
-            if accepting_samples:
-                sensor_log.submit(entry)
-                last_sensor_at = time.monotonic_ns()
+        if not inputs_stopped.is_set():
+            journal.submit(entry)
+            last_sensor_at = time.monotonic_ns()
 
     publisher = LivePublisher(sensor, rate_hz=rate_hz, on_sample=record_sensor,
                               session_label=session_label)
-    sensor_log.session_id = publisher.session_id
+    journal = SensorJournal(root / "sensors.jsonl", publisher.session_id, session_label)
     manifest = {
-        "schema_version": 1, "session_id": publisher.session_id, "status": "recording",
+        "schema_version": 2, "sensor_journal": journal.path.name, "session_id": publisher.session_id, "status": "recording",
         "camera_transport": source.transport, "camera_timestamp_source": "host_video_read_return",
         "pairing_clock": "host_monotonic", "max_skew_ms": max_skew_ms,
         "sensor_npz": f"../{npz.name}", "frames_csv": "frames.csv",
@@ -205,12 +214,16 @@ def prepare_rgb_recording(sensor, *, rate_hz: float, record_path: str, source: C
     else:
         manifest["camera_device"] = source.address
     target = root / "manifest.json"
-    with target.open("x", encoding="utf-8") as handle:
-        json.dump(manifest, handle, indent=2)
+    try:
+        with target.open("x", encoding="utf-8") as handle:
+            json.dump(manifest, handle, indent=2)
+    except BaseException:
+        journal.close()
+        raise
     error = "Capture did not start; check the preceding client diagnostics"
 
     def capture():
-        nonlocal accepting_samples, error, last_sensor_at
+        nonlocal error, last_sensor_at
         error = None
         try:
             camera.thread.start()
@@ -226,6 +239,8 @@ def prepare_rgb_recording(sensor, *, rate_hz: float, record_path: str, source: C
             while publisher.running:
                 if camera.done.wait(0.1):
                     raise OSError(camera.error or "Camera capture stopped unexpectedly")
+                if journal.error is not None:
+                    raise OSError(f"Sensor journal write failed: {journal.error}")
                 now = time.monotonic_ns()
                 if now - camera.frames[-1].monotonic_ns > 8_000_000_000:
                     raise OSError("No RGB frames saved for 8 seconds; check the camera and output disk")
@@ -237,24 +252,30 @@ def prepare_rgb_recording(sensor, *, rate_hz: float, record_path: str, source: C
             raise
         finally:
             camera.stop_requested.set()
-            # Freeze the NPZ row set even if the sensor worker's bounded
-            # join times out; a delayed callback cannot change row identities.
-            with input_lock:
-                accepting_samples = False
-            publisher.stop()
+            inputs_stopped.set()
+            publisher.request_stop()
 
     def finalize():
         # The caller executes this only after sensor_lifecycle has attempted
         # heater shutdown/disconnect. Slow storage must not preempt that path.
         nonlocal error
         capture_already_failed = error is not None
+        publisher.stop()
         if camera.thread.ident is not None:
             camera.thread.join(timeout=2.0)
         if camera.thread.is_alive():
             error = error or "Camera did not stop within the cleanup deadline"
         error = error or camera.error
+        sensor_rows = journal.count
         try:
-            if len(sensor_log):
+            journal.close()
+            if journal.error is not None:
+                error = error or f"Sensor journal write failed: {journal.error}"
+            sensor_log, torn_tail = load_journal(journal.path, npz)
+            sensor_rows = len(sensor_log)
+            if torn_tail:
+                error = error or "Incomplete final sensor journal record"
+            if sensor_rows:
                 sensor_log.save(exclusive=True)
                 manifest["sensor_npz_saved"] = True
                 if not camera.thread.is_alive():
@@ -265,15 +286,19 @@ def prepare_rgb_recording(sensor, *, rate_hz: float, record_path: str, source: C
         except (OSError, ValueError) as exc:
             error = error or str(exc)
         manifest.setdefault("sensor_npz_saved", False)
-        error = error or (None if manifest.get("matched") else "No usable sensor–RGB pairs")
+        if not sensor_rows or not camera.frames:
+            error = error or "One or both recording streams are empty"
+        coverage = pairing_coverage(manifest.get("matched"), sensor_rows)
         manifest.update({"status": "incomplete" if error else "complete", "error": error,
-                         "sensor_rows": len(sensor_log), "camera_frames": len(camera.frames)})
+                         "sensor_rows": sensor_rows, "camera_frames": len(camera.frames),
+                         "pairing_coverage": coverage})
         pending = root / "manifest.final.json"
         with pending.open("x", encoding="utf-8") as handle:
             json.dump(manifest, handle, indent=2)
             handle.write("\n")
         pending.replace(target)
-        print(f"[rgb] {manifest['status']}: {manifest.get('matched', 0)}/{len(sensor_log)} matched; {target}")
+        print(f"[rgb] {manifest['status']}: pairing {coverage['status']}, "
+              f"{manifest.get('matched', 'unknown')}/{sensor_rows} sensor rows matched; {target}")
         if error:
             print(f"[rgb] {error}")
             if not capture_already_failed:

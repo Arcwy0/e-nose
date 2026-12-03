@@ -1,4 +1,4 @@
-"""Confusion-matrix heatmap. Independent of classifier internals — takes y_true/y_pred."""
+"""Confusion-matrix heatmaps from predictions or retained validation counts."""
 
 from __future__ import annotations
 
@@ -27,7 +27,12 @@ def plot_confusion_matrix(
     labels = list(labels)
 
     cm = confusion_matrix(y_true, y_pred, labels=labels)
+    return plot_confusion_counts(cm, labels, out_path, dpi=dpi, title=title)
 
+
+def plot_confusion_counts(cm, labels, out_path: str, *, dpi: int = 120,
+                          title: str = "Confusion Matrix") -> str:
+    """Render a retained matrix in its original class order."""
     fig = plt.figure(dpi=dpi)
     plt.imshow(cm, interpolation="nearest")
     plt.title(title)

@@ -18,60 +18,10 @@ from typing import Any, Dict, Iterable, Optional, Tuple
 import matplotlib
 import numpy as np
 
+from enose.classifier.diagnostics import reliability_bins
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-
-
-def reliability_bins(
-    y_true: Iterable,
-    y_pred: Iterable,
-    confidences: Iterable[float],
-    n_bins: int = 10,
-) -> Dict[str, Any]:
-    """Bin (conf, correct) and return per-bin accuracy + mean-conf + support.
-
-    Bins are equal-width over [0, 1]. Empty bins land as NaN so the plot
-    can skip them without drawing a misleading zero.
-    """
-    y_true = np.asarray(list(y_true))
-    y_pred = np.asarray(list(y_pred))
-    conf = np.asarray(list(confidences), dtype=float)
-    correct = (y_true == y_pred).astype(float)
-
-    edges = np.linspace(0.0, 1.0, n_bins + 1)
-    mids = 0.5 * (edges[:-1] + edges[1:])
-    bin_acc = np.full(n_bins, np.nan)
-    bin_conf = np.full(n_bins, np.nan)
-    bin_n = np.zeros(n_bins, dtype=int)
-
-    # Use searchsorted on the right so p=1.0 lands in the last bin.
-    idx = np.clip(np.searchsorted(edges, conf, side="right") - 1, 0, n_bins - 1)
-    for b in range(n_bins):
-        mask = idx == b
-        bin_n[b] = int(mask.sum())
-        if bin_n[b] > 0:
-            bin_acc[b] = correct[mask].mean()
-            bin_conf[b] = conf[mask].mean()
-
-    # ECE = sum_b (n_b / N) * |acc_b - conf_b|, skipping empty bins.
-    total = bin_n.sum()
-    if total > 0:
-        valid = ~np.isnan(bin_acc)
-        ece = float(
-            ((bin_n[valid] / total) * np.abs(bin_acc[valid] - bin_conf[valid])).sum()
-        )
-    else:
-        ece = float("nan")
-
-    return {
-        "edges": edges.tolist(),
-        "midpoints": mids.tolist(),
-        "bin_accuracy": bin_acc.tolist(),
-        "bin_confidence": bin_conf.tolist(),
-        "bin_count": bin_n.tolist(),
-        "n_samples": int(total),
-        "ece": ece,
-    }
 
 
 def plot_reliability_diagram(
@@ -85,10 +35,18 @@ def plot_reliability_diagram(
 ) -> Tuple[str, float]:
     """Save the reliability diagram PNG. Returns (path, ECE)."""
     stats = reliability_bins(y_true, y_pred, confidences, n_bins=n_bins)
-    mids = np.asarray(stats["midpoints"])
-    acc = np.asarray(stats["bin_accuracy"])
-    conf = np.asarray(stats["bin_confidence"])
-    n = np.asarray(stats["bin_count"])
+    return plot_reliability_bins(stats, out_path, dpi=dpi, title=title)
+
+
+def plot_reliability_bins(
+    stats: Dict[str, Any], out_path: str, *, dpi: int = 120, title: Optional[str] = None,
+) -> Tuple[str, float]:
+    """Render a retained calibration summary without access to validation rows."""
+    acc = np.asarray(stats["bin_accuracy"], dtype=float)
+    conf = np.asarray(stats["bin_confidence"], dtype=float)
+    n = np.asarray(stats["bin_count"], dtype=int)
+    n_bins = len(n)
+    mids = (np.arange(n_bins) + 0.5) / n_bins
 
     fig, (ax1, ax2) = plt.subplots(
         2, 1, figsize=(6.5, 6.2), dpi=dpi, gridspec_kw={"height_ratios": [3, 1]},
@@ -109,7 +67,7 @@ def plot_reliability_diagram(
     ax1.set_ylabel("Accuracy")
     ax1.grid(alpha=0.25)
     ax1.legend(loc="upper left", fontsize=8)
-    ttl = title or f"Reliability diagram  (ECE = {stats['ece']:.3f}, N = {stats['n_samples']})"
+    ttl = title or f"Reliability diagram  (ECE = {stats['ece']:.3f}, N = {int(n.sum())})"
     ax1.set_title(ttl)
 
     # Support histogram — shows how many predictions actually land in each bin.

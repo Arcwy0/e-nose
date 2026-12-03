@@ -151,11 +151,15 @@ class LivePublisher:
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
-    def stop(self, join_timeout: float = 3.0) -> None:
+    def request_stop(self) -> None:
+        """Stop acquisition and new HTTP work without waiting for storage or callbacks."""
         self._stop.set()
+        self._network_stop.set()
+
+    def stop(self, join_timeout: float = 3.0) -> None:
+        self.request_stop()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=join_timeout)
-        self._network_stop.set()
         # Cancel queued work explicitly. Draining a backlog after stopping the
         # sensor would both add latency and publish obsolete measurements.
         while True:
@@ -163,11 +167,7 @@ class LivePublisher:
                 cancelled = self._network_queue.get_nowait()
             except queue.Empty:
                 break
-            self.n_network_dropped += 1
-            if self.classify:
-                cancelled["prediction_mode"] = self.prediction_mode
-                cancelled["prediction_error"] = "Prediction cancelled during shutdown (queued measurement)"
-                self._complete(cancelled)
+            self._cancel_queued(cancelled)
         if self._network_thread and self._network_thread.is_alive():
             self._network_thread.join(timeout=max(join_timeout, 2 * self._timeout + 1))
         with self._callback_lock:
@@ -239,6 +239,9 @@ class LivePublisher:
                 except Exception:  # pragma: no cover — defensive
                     pass
             if self.server_url:
+                if self._stop.is_set():
+                    self._cancel_queued(entry)
+                    break
                 try:
                     self._network_queue.put_nowait(entry)
                 except queue.Full:
@@ -259,11 +262,21 @@ class LivePublisher:
                 except Exception:  # pragma: no cover — defensive
                     pass
 
+    def _cancel_queued(self, entry):
+        self.n_network_dropped += 1
+        if self.classify:
+            entry["prediction_mode"] = self.prediction_mode
+            entry["prediction_error"] = "Prediction cancelled during shutdown (queued measurement)"
+            self._complete(entry)
+
     def _network_loop(self):
         while not self._network_stop.is_set() or not self._network_queue.empty():
             try:
                 entry = self._network_queue.get(timeout=0.1)
             except queue.Empty:
+                continue
+            if self._stop.is_set():
+                self._cancel_queued(entry)
                 continue
             started = time.monotonic()
             with self._callback_lock:
@@ -568,8 +581,6 @@ class LiveSensorPlot:
             while not self._closed.is_set():
                 self._redraw()
                 plt.pause(period)
-        except KeyboardInterrupt:
-            pass
         finally:
             plt.ioff()
             try:
@@ -722,6 +733,7 @@ def run_live_dashboard(
     baseline_policy: str = "auto",
     baseline_seconds: float = 60.0,
     prediction_output: Optional[str] = None,
+    defer_export=None,
 ) -> None:
     """Kick off publisher + plot (+ recorder) together. Blocks until the window closes.
 
@@ -734,7 +746,8 @@ def run_live_dashboard(
     server-returned prediction / confidence.
     """
     # Local import to avoid dragging numpy into every client import.
-    from .session import SessionRecorder, tee_callbacks
+    from .session import npz_output_path, tee_callbacks
+    from .recording_journal import SensorJournal, check_recording_output, load_journal, reserve_recording_output
     from .baseline import BaselineManager
     from .api import ServerAPI
     from .predictions import PredictionOutput
@@ -743,10 +756,13 @@ def run_live_dashboard(
     # the first samples or start a second reader alongside the publisher.
     if not getattr(sensor, "client_session_id", None):
         sensor.client_session_id = uuid.uuid4().hex[:12]
+    if record_path:
+        npz = npz_output_path(record_path)
+        journal_path = npz.with_suffix('.npz.jsonl')
+        check_recording_output(npz, prediction_output=prediction_output)
     if classify and not BaselineManager(ServerAPI(server_url), sensor, seconds=baseline_seconds).ensure(policy=baseline_policy):
         print("Live inference not started; resolve model/units/baseline first.")
         return
-    output = PredictionOutput(prediction_output)
 
     plot = LiveSensorPlot(
         window_seconds=window_seconds,
@@ -755,14 +771,36 @@ def run_live_dashboard(
     )
     plot.heater = sensor.heater if getattr(sensor, "backend", None) == "pcb" else None
 
-    recorder: Optional[SessionRecorder] = None
+    journal = None
     if record_path:
-        recorder = SessionRecorder(
-            path=record_path,
-            session_label=session_label,
-        )
+        with reserve_recording_output(npz):
+            journal = SensorJournal(journal_path, sensor.client_session_id, session_label)
+    try:
+        output = PredictionOutput(prediction_output)
+    except BaseException:
+        if journal is not None:
+            journal.close()
+        raise
 
-    completed_callback = tee_callbacks(plot.complete, recorder.complete if recorder is not None else None, output.complete)
+    def record(entry):
+        if journal is not None:
+            try:
+                journal.submit(entry)
+            except (OSError, ValueError, TypeError):
+                plot.close()
+                raise
+        plot.submit(entry)
+
+    def completed(entry):
+        if journal is not None:
+            try:
+                journal.complete(entry)
+            except (OSError, ValueError, TypeError):
+                plot.close()
+                raise
+        display_result(entry)
+
+    display_result = tee_callbacks(plot.complete, output.complete)
 
     pub = LivePublisher(
         sensor=sensor,
@@ -770,8 +808,8 @@ def run_live_dashboard(
         rate_hz=rate_hz,
         classify=classify,
         session_label=session_label,
-        on_sample=tee_callbacks(plot.submit, recorder.submit if recorder is not None else None),
-        on_complete=completed_callback,
+        on_sample=record,
+        on_complete=completed,
         http_timeout=http_timeout,
         prediction_confirmations=prediction_confirmations,
         prediction_mode=prediction_mode,
@@ -779,8 +817,6 @@ def run_live_dashboard(
         prediction_interval=prediction_interval,
         session_id=sensor.client_session_id,
     )
-    if recorder is not None:
-        recorder.session_id = pub.session_id
 
     print(
         f"[live] publishing to {server_url or '(local only)'} at "
@@ -788,25 +824,48 @@ def run_live_dashboard(
         + (f" label={session_label}" if session_label else "")
         + (f" → recording to {record_path}" if record_path else "")
     )
+    def finish():
+        try:
+            pub.stop()
+        finally:
+            try:
+                output.close()
+            finally:
+                if journal is not None:
+                    journal.close()
+        print(
+            f"[live] stopped — pushed={pub.n_pushed} push_failed={pub.n_push_failed} "
+            f"read_failed={pub.n_read_failed} waiting={pub.n_waiting} "
+            f"network_samples_skipped={pub.n_network_dropped} last_error={pub.last_error}"
+        )
+        if journal is not None:
+            if journal.error is not None:
+                raise OSError(f"Sensor journal write failed; recover {journal.path}: {journal.error}")
+            if journal.count:
+                recorder, torn_tail = load_journal(journal.path, npz)
+                if torn_tail:
+                    raise ValueError(f"Incomplete sensor journal; recover {journal.path}")
+                recorder.save()
+
     try:
         pub.start()
         import matplotlib
         if headless or matplotlib.get_backend().lower() in ("agg", "module://matplotlib_inline.backend_inline"):
             print("[live] Headless acquisition active; predictions/errors print here. Ctrl+C stops acquisition.")
             while pub.running:
+                if journal is not None and journal.error is not None:
+                    break
                 if getattr(sensor, "backend", None) == "replay" and sensor._rows is not None and sensor._row_index >= len(sensor._rows):
                     print("[live] Replay reached the end of the recording")
                     break
                 time.sleep(0.1)
         else:
             plot.run()
+        if journal is not None and journal.error is not None:
+            raise OSError(f"Sensor journal write failed: {journal.error}")
     finally:
-        pub.stop()
-        output.close()
-        print(
-            f"[live] stopped — pushed={pub.n_pushed} push_failed={pub.n_push_failed} "
-            f"read_failed={pub.n_read_failed} waiting={pub.n_waiting} "
-            f"network_samples_skipped={pub.n_network_dropped} last_error={pub.last_error}"
-        )
-        if recorder is not None and len(recorder) > 0:
-            recorder.save()
+        if defer_export is None:
+            finish()
+        else:
+            pub.request_stop()
+            defer_export(finish)

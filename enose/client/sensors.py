@@ -477,7 +477,8 @@ class ENoseSensor:
 
     def stop_recording(self) -> List[Dict[str, float]]:
         """Signal stop, drain buffer, return collected 22-feature samples."""
-        if self._is_recording:
+        was_recording = self._is_recording
+        if was_recording:
             self._is_recording = False
             if self._recording_thread and self._recording_thread.is_alive():
                 self._recording_thread.join(timeout=3.0)
@@ -491,8 +492,10 @@ class ENoseSensor:
             except queue.Empty:
                 break
 
-        mode = "simulated" if self.offline_mode else "hardware"
-        print(f"Collected {len(collected)} valid 22-feature {mode} samples")
+        # Live owns a separate journal. An empty idle batch buffer at
+        # disconnect says nothing about how many Live rows were saved.
+        if was_recording or collected:
+            print(f"Batch recording returned {len(collected)} valid 22-feature samples")
         return collected
 
     @staticmethod

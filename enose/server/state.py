@@ -24,6 +24,8 @@ def set_vlm(model: Any, processor: Any) -> None:
 
 def set_classifier(clf: Optional[BalancedRFClassifier]) -> None:
     global smell_classifier
+    if isinstance(clf, BalancedRFClassifier):
+        clf._configure_serving()
     smell_classifier = clf
 
 

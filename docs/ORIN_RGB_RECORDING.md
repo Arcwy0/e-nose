@@ -1,6 +1,6 @@
 # Record robot camera RGB and e-nose data
 
-Run the recorder on the **Linux computer that has the e-nose PCB attached**, e.g. a Jetson Orin. No e-nose server, model, inference, training, or robot motion commands are involved. The ordinary sensor-only `--record-session` workflow is unchanged.
+Run the recorder on the **Linux computer that has the e-nose PCB attached**, e.g. a Jetson Orin. No e-nose server, model, inference, training, or robot motion commands are involved. Sensor-only Live recordings also keep a recovery journal.
 
 The primary platform is the [AgiBot D1 Max](#agibot-d1-max-primary-workflow). The [DEEP Robotics Lynx](#lynx-front-camera-rtsp) and [Unitree Go-1 with USB RealSense](#usb-realsense-v4l2) are optional. Choose one camera per run. All produce the [same dataset layout and timestamp pairs](#check-and-archive-the-dataset). These workflows do not capture depth, infrared, IMU, camera hardware timestamps, or robot pose. The client image is CPU-only; CUDA and robot vendor SDKs are not required.
 
@@ -157,7 +157,23 @@ Wait for `[rgb] Recording sensors + RGB locally`. Record a short smoke run befor
 
 ## Stop safely
 
-Stop with **Ctrl+C once**. The PCB shutdown attempt runs before the NPZ and pairing files are finalized. Wait for `Power-off verified (disabled, duty=0)` and `[rgb] complete`. If the terminal interrupt is not delivered, run `docker stop --timeout 300 ACTUAL_RUN_ID` from a second terminal, with the exact container name from the launch command. The code handles SIGINT and SIGTERM; do not force-kill it. If heater-off is not verified, follow the lab's approved power-isolation procedure. Zero duty does not mean cool. Stop the recorder before disconnecting hardware. Images grow on disk throughout the run; sensor NPZ and pairs are saved on clean exit. A power loss or forced stop can lose the sensor trace; do not treat the remaining JPEGs alone as a synchronized dataset.
+Stop with **Ctrl+C once**. The PCB shutdown attempt runs before the NPZ and pairing files are finalized. Wait for `Power-off verified (disabled, duty=0)` and `[rgb] complete`. If the terminal interrupt is not delivered, run `docker stop --timeout 300 ACTUAL_RUN_ID` from a second terminal, with the exact container name from the launch command. The code handles SIGINT and SIGTERM; do not force-kill it. If heater-off is not verified, follow the lab's approved power-isolation procedure. Zero duty does not mean cool. Stop the recorder before disconnecting hardware.
+
+Each sensor reading is appended, flushed and synced to `<run>-rgb/sensors.jsonl` during capture. JPEGs and their host timestamps are written during the run. Clean shutdown exports the NPZ and pairs after the PCB shutdown attempt. A process kill can leave the manifest at `recording`. Heater state requires a separate physical check. Storage/controller behavior during power loss has not been validated.
+
+### Recover an interrupted recording
+
+After the recorder has stopped, run this from the updated checkout with the same client image. This invocation opens no devices. Supply a **new** recovery directory on every attempt.
+
+```bash
+docker run --rm --network none \
+  -e PYTHONPATH=/workspace/repo -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD:/workspace/repo:ro" \
+  -v "$ENOSE_D1_OUTPUTS:/workspace/outputs" enose-client:d1-max \
+  python -m enose.client.recover_recording "/workspace/outputs/${ENOSE_D1_RUN}-rgb" \
+  --output-dir "/workspace/outputs/${ENOSE_D1_RUN}-recovered"
+```
+
+Recovery reads the original files and writes `sensors.npz`, `pairs.csv` and a `manifest.json` with `status=recovered`. Recovered pair paths are relative to the **recovery directory** and refer to JPEGs in the original run. Keep both directories together. Recovery accepts a complete journal prefix and reports an unterminated final record. It rejects corrupt complete records. Only complete frame-index lines referring to existing, nonempty JPEGs are eligible for pairing. If the camera manifest or frame index is damaged, pass the path to `sensors.jsonl` to recover the sensor NPZ alone.
 
 ## Check and archive the dataset
 
@@ -173,12 +189,13 @@ head -n 5 "$RGB_DIR/frames.csv" "$RGB_DIR/pairs.csv"
 du -sh "$RGB_DIR"
 ```
 
-Inspect a JPEG in `frames/`; verify it shows the expected **color** view. Check `status: complete`, nonzero `sensor_rows` and `camera_frames`, the number and fraction of `matched` rows, and the sign and spread of `delta_ms`. Inspect long gaps before using the run. If either stream stalls for 8 seconds or the RGB device fails, the recorder stops, preserves what it can and marks the manifest `incomplete`. A `recording` status left behind means finalization did not complete. Keep the NPZ and its sibling RGB directory together, plus your exposure event log and preflight report. Do not put captures in Git.
+Inspect a JPEG in `frames/`; verify it shows the expected **color** view. Check `status` for finalization and inspect `pairing_coverage` separately. A `complete` capture can have zero matches. `fraction` is matched sensor rows divided by exported sensor rows. Coverage is `full`, `partial`, `none`, or `unavailable` (fraction `null` when the denominator or pairing result is missing). Inspect counts and the sign and spread of `delta_ms`. Inspect long gaps before using the run. If either stream stalls for 8 seconds or the RGB device fails, the recorder stops, preserves what it can and marks the manifest `incomplete`. A `recording` status left behind means finalization did not complete. Keep the NPZ and its sibling RGB directory together, plus your exposure event log and preflight report. Do not put captures in Git.
 
 | Output | Meaning |
 |---|---|
 | `<run>.npz` | Standard e-nose arrays, timestamps, channel names and acquisition metadata. Existing NPZ replay tools still read it. PCB R1–R17 are calibrated ohms, not raw ADC. Without an environmental UART, ambient columns are compatibility defaults, not measurements. |
 | `<run>-rgb/frames/` | JPEGs saved from the selected camera; the camera worker writes them independently of the e-nose thread. |
+| `sensors.jsonl` | Session header followed by one synced JSON record per sensor reading in acquisition order. |
 | `frames.csv` | JPEG index and relative path, host Unix/monotonic timestamps in ns, and decoded pixel dimensions. |
 | `pairs.csv` | One row per zero-based `sensor_row` in the NPZ, preserving row order. Includes host sensor clocks, matched JPEG and signed `delta_ms = camera time − e-nose matching time`. Unmatched rows have no frame ID or delta. |
 | `manifest.json` | Shared session ID, camera transport/source, clock interpretation, tolerance, counts and completion status. |

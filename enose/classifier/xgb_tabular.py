@@ -84,6 +84,14 @@ class _XGBStringAdapter:
             raise RuntimeError("XGB adapter not fitted")
         return np.asarray(self._model.predict_proba(np.asarray(X)))
 
+    def _predict_from_probabilities(self, probabilities) -> np.ndarray:
+        # XGBClassifier uses a strict threshold for its binary:logistic model.
+        if len(self.classes_) == 2:
+            indices = (probabilities[:, 1] > 0.5).astype(int)
+        else:
+            indices = np.argmax(probabilities, axis=1)
+        return self.classes_[indices]
+
     @property
     def n_features_in_(self):
         """Expose the fitted XGBClassifier's feature count so

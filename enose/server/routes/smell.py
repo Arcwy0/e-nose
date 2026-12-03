@@ -181,6 +181,46 @@ def _training_reference_view(classifier):
     return view
 
 
+def _classify_sample(classifier, sample, *, route):
+    """Share prediction work and keep optional OOD diagnostics best-effort."""
+    predict_sample = getattr(classifier, "_predict_sample", None)
+    if predict_sample is None:
+        prediction = classifier.predict(sample)[0]
+        probabilities = classifier.predict_proba(sample)[0]
+    else:
+        prediction, probabilities, scaled = predict_sample(sample)
+
+    ood = {"available": False}
+    if hasattr(classifier, "diagnose_sample"):
+        try:
+            if predict_sample is None:
+                diag = classifier.diagnose_sample(sample)
+            else:
+                if scaled is None:
+                    scaled = classifier.process_sensor_data(sample)
+                diag = classifier._diagnose_prepared(scaled, probabilities)
+            score = float(diag.get("ood_score") or 0.0)
+            nearest = diag.get("nearest_centroid_L2") or {}
+            distance = float(min(nearest.values())) if nearest else None
+            if score > 3.0 or (distance is not None and distance > 5.0):
+                status = "out"
+            elif score > 2.0 or (distance is not None and distance > 3.5):
+                status = "warn"
+            else:
+                status = "ok"
+            ood = {
+                "available": True,
+                "score": round(score, 3),
+                "min_centroid_L2": round(distance, 3) if distance is not None else None,
+                "nearest_centroid_L2": {label: round(float(value), 3) for label, value in nearest.items()},
+                "status": status,
+                "thresholds": {"warn": 2.0, "out": 3.0, "centroid_warn": 3.5, "centroid_out": 5.0},
+            }
+        except Exception as error:  # pragma: no cover — diagnostics are best-effort
+            print(f"[{route}] OOD diagnostics failed: {error}")
+    return prediction, probabilities, ood
+
+
 @router.get("/class_examples")
 async def class_examples() -> JSONResponse:
     """Representative sensor vector per known class — powers the UI's dynamic
@@ -232,38 +272,7 @@ async def classify_smell(sensor_data: SensorData) -> Dict[str, Any]:
             )
             if baseline_error:
                 raise HTTPException(status_code=409, detail=baseline_error)
-        # predict()/predict_proba() run process_sensor_data internally
-        # (see BalancedRFClassifier._model_input). Pass the raw dict so we
-        # don't scale + log1p twice and collapse everything near zero.
-        prediction = clf.predict(data_dict)[0]
-        probabilities = clf.predict_proba(data_dict)[0]
-
-        ood_payload: Dict[str, Any] = {"available": False}
-        if hasattr(clf, "diagnose_sample"):
-            try:
-                diag = clf.diagnose_sample(data_dict)
-                ood_score = float(diag.get("ood_score") or 0.0)
-                nearest = diag.get("nearest_centroid_L2") or {}
-                min_centroid = (
-                    float(min(nearest.values())) if nearest else None
-                )
-                # Matches predict_with_ood's OOD gate (score>3 or centroid>5).
-                if ood_score > 3.0 or (min_centroid is not None and min_centroid > 5.0):
-                    status = "out"
-                elif ood_score > 2.0 or (min_centroid is not None and min_centroid > 3.5):
-                    status = "warn"
-                else:
-                    status = "ok"
-                ood_payload = {
-                    "available": True,
-                    "score": round(ood_score, 3),
-                    "min_centroid_L2": (round(min_centroid, 3) if min_centroid is not None else None),
-                    "nearest_centroid_L2": {k: round(float(v), 3) for k, v in nearest.items()},
-                    "status": status,
-                    "thresholds": {"warn": 2.0, "out": 3.0, "centroid_warn": 3.5, "centroid_out": 5.0},
-                }
-            except Exception as e:  # pragma: no cover — diagnostics are best-effort
-                print(f"[classify] OOD diagnostics failed: {e}")
+        prediction, probabilities, ood_payload = _classify_sample(clf, data_dict, route="classify")
 
         return {
             "predicted_smell": prediction,
@@ -356,38 +365,9 @@ async def test_console_input(data: ConsoleSensorData) -> Dict[str, Any]:
         if baseline_error:
             raise HTTPException(status_code=409, detail=baseline_error)
 
-    # Raw dict → predict; predict() re-runs process_sensor_data internally.
-    prediction = clf.predict(sensor_dict)[0]
-    probabilities = clf.predict_proba(sensor_dict)[0]
+    prediction, probabilities, ood_payload = _classify_sample(clf, sensor_dict, route="test_console")
     prob_dict = {cls: float(p) for cls, p in zip(clf.classes_, probabilities)}
     sorted_probs = sorted(prob_dict.items(), key=lambda kv: kv[1], reverse=True)
-
-    # Same OOD payload shape as /smell/classify so the UI's traffic-light
-    # renderer doesn't need two branches. Wrapped in try/except so a
-    # diagnostics failure never blocks the prediction.
-    ood_payload: Dict[str, Any] = {"available": False}
-    if hasattr(clf, "diagnose_sample"):
-        try:
-            diag = clf.diagnose_sample(sensor_dict)
-            ood_score = float(diag.get("ood_score") or 0.0)
-            nearest = diag.get("nearest_centroid_L2") or {}
-            min_centroid = float(min(nearest.values())) if nearest else None
-            if ood_score > 3.0 or (min_centroid is not None and min_centroid > 5.0):
-                status = "out"
-            elif ood_score > 2.0 or (min_centroid is not None and min_centroid > 3.5):
-                status = "warn"
-            else:
-                status = "ok"
-            ood_payload = {
-                "available": True,
-                "score": round(ood_score, 3),
-                "min_centroid_L2": (round(min_centroid, 3) if min_centroid is not None else None),
-                "nearest_centroid_L2": {k: round(float(v), 3) for k, v in nearest.items()},
-                "status": status,
-                "thresholds": {"warn": 2.0, "out": 3.0, "centroid_warn": 3.5, "centroid_out": 5.0},
-            }
-        except Exception as e:  # pragma: no cover
-            print(f"[test_console] OOD diagnostics failed: {e}")
 
     print(f"[test_console] prediction={prediction} conf={max(probabilities):.3f}")
     return {

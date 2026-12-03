@@ -19,8 +19,14 @@ def plot_class_counts(
     dpi: int = 120,
     title: str = "Class Counts",
 ) -> str:
+    return plot_class_count_totals(y.value_counts(), out_path, dpi=dpi, title=title)
+
+
+def plot_class_count_totals(
+    counts: pd.Series, out_path: str, *, dpi: int = 120, title: str = "Class Counts",
+) -> str:
     fig = plt.figure(dpi=dpi)
-    y.value_counts().sort_values(ascending=False).plot(kind="bar")
+    counts.sort_values(ascending=False).plot(kind="bar")
     plt.ylabel("Samples")
     plt.title(title)
     plt.tight_layout()

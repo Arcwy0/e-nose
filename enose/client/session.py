@@ -4,9 +4,8 @@ Design goals:
     * Zero coupling with the server. The recorder is an ``on_sample`` callback
       for :class:`LivePublisher`; any other callback chain can tee into the
       same data the server / plot sees.
-    * Flush-on-close rather than incremental I/O. Sessions are bounded
-      (minutes, maybe 1–2 hours) so keeping the rows in memory is fine and
-      avoids per-frame fsync latency stealing from the sample rate.
+    * Live acquisition persists rows to a separate journal. This class assembles
+      the compatible NPZ at export time, including completed predictions.
     * One npz per session with stable keys so ``scripts/replay.py`` can load
       sessions from any future client build without a schema migration:
 
@@ -29,16 +28,25 @@ from __future__ import annotations
 
 import datetime
 import copy
+import errno
 import json
 import math
 import os
+import shutil
+import tempfile
 import threading
-from contextlib import nullcontext
+from pathlib import Path
 from typing import Dict, List, Optional
 
 import numpy as np
 
 from enose.config import ALL_SENSORS
+
+
+def npz_output_path(path) -> Path:
+    """Match NumPy's automatic suffix for callers that supply a run name."""
+    name = os.fspath(path)
+    return Path(name if name.endswith('.npz') else name + '.npz')
 
 
 class SessionRecorder:
@@ -92,7 +100,7 @@ class SessionRecorder:
             return result
 
     # ── flush ─────────────────────────────────────────────────────────────
-    def save(self, path: Optional[str] = None, *, exclusive: bool = False) -> str:
+    def save(self, path: Optional[str] = None, *, exclusive: bool = True) -> str:
         """Serialize to .npz. Returns the resolved path.
 
         Intentionally tolerant of missing fields — an ``entry`` with no
@@ -100,7 +108,8 @@ class SessionRecorder:
         empty-string row; downstream ``replay.py`` treats that as "not
         classified yet, please classify now".
         """
-        out = path or self.path
+        # The legacy keyword remains accepted; all exports now refuse overwrites.
+        out = str(npz_output_path(path or self.path))
         out_dir = os.path.dirname(out)
         if out_dir:
             os.makedirs(out_dir, exist_ok=True)
@@ -156,8 +165,28 @@ class SessionRecorder:
             session_label=np.array(self.session_label),
             created_at=np.array(self._created_at),
         )
-        with (open(out, "xb") if exclusive else nullcontext(out)) as destination:
-            np.savez(destination, **arrays)
+        # A failed export must never replace a previous run. Publish a
+        # complete archive in one operation wherever the filesystem supports it.
+        with tempfile.TemporaryDirectory(prefix=".enose-export-", dir=out_dir or ".") as staging:
+            pending = Path(staging) / "session.npz"
+            with pending.open("xb") as destination:
+                np.savez(destination, **arrays)
+                destination.flush()
+                os.fsync(destination.fileno())
+            if os.name == "nt":
+                os.rename(pending, out)  # On Windows rename rejects an existing destination.
+            else:
+                try:
+                    os.link(pending, out)
+                except OSError as exc:
+                    if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.ENOSYS):
+                        raise
+                    # FAT and some network shares cannot link. An interrupted
+                    # copy may leave a partial new NPZ; the journal is retained.
+                    with pending.open("rb") as source, open(out, "xb") as destination:
+                        shutil.copyfileobj(source, destination)
+                        destination.flush()
+                        os.fsync(destination.fileno())
         print(
             f"[session] wrote {n} samples → {out} "
             f"(session_id={self.session_id or '?'}, label={self.session_label or '?'})"

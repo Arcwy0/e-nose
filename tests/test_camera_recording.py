@@ -83,7 +83,7 @@ def test_rtsp_reader_requests_tcp_and_bounded_open_and_read(monkeypatch):
     assert os.environ[key] == "original;value"
 
 
-@pytest.mark.parametrize("failure", [None, "camera", "disk"])
+@pytest.mark.parametrize("failure", [None, "camera", "disk", "no_matches"])
 def test_local_rgb_client_keeps_output_consistent_and_reports_failures(tmp_path, monkeypatch, failure):
     data = tmp_path / "test.npz"
     read_count = 0
@@ -104,7 +104,8 @@ def test_local_rgb_client_keeps_output_consistent_and_reports_failures(tmp_path,
         return True, np.full((32, 48, 3), (20, 40, 100), dtype=np.uint8)
 
     sensor.read_single_measurement = read_sensor
-    sensor.get_acquisition_metadata = lambda: {"backend": "pcb", "sample_age_seconds": 0.004}
+    sensor.get_acquisition_metadata = lambda: {
+        "backend": "pcb", "sample_age_seconds": 100 if failure == "no_matches" else 0.004}
     camera = SimpleNamespace(isOpened=lambda: True, set=Mock(), read=read_frame, release=Mock())
     original_save = SessionRecorder.save
 
@@ -133,7 +134,8 @@ def test_local_rgb_client_keeps_output_consistent_and_reports_failures(tmp_path,
                                      "--record-camera", "/dev/test-rgb", "--record-session", str(data),
                                      "--camera-max-skew-ms", "250", "--live-rate", "20"])
 
-    if failure:
+    failed = failure in ("camera", "disk")
+    if failed:
         with pytest.raises(SystemExit, match="RGB recording failed"):
             main.main()
     else:
@@ -146,13 +148,17 @@ def test_local_rgb_client_keeps_output_consistent_and_reports_failures(tmp_path,
     root = tmp_path / "test-rgb"
     manifest = json.loads((root / "manifest.json").read_text())
     assert manifest["camera_transport"] == "v4l2" and manifest["camera_device"] == "/dev/test-rgb"
-    assert manifest["status"] == ("incomplete" if failure else "complete")
+    assert manifest["status"] == ("incomplete" if failed else "complete")
     if failure == "disk":
         assert not data.exists()
         assert manifest["sensor_npz_saved"] is False
         assert "mock disk write failed" in manifest["error"]
         return
-    assert manifest["matched"] > 0
+    if failure == "no_matches":
+        assert manifest["matched"] == 0
+        assert manifest["pairing_coverage"] == {"status": "none", "fraction": 0}
+    else:
+        assert manifest["matched"] > 0
     with np.load(data, allow_pickle=False) as npz, (root / "pairs.csv").open() as handle:
         pairs = list(csv.DictReader(handle))
         assert len(npz["samples"]) == len(pairs) == manifest["sensor_rows"]

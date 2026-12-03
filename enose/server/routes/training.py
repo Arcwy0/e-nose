@@ -6,6 +6,7 @@ import base64
 import datetime
 import json
 import os
+from pathlib import Path
 import tempfile
 import traceback
 import uuid
@@ -466,7 +467,7 @@ async def _learn_from_csv(data: CSVLearningData) -> Dict[str, Any]:
 
         try:
             plots = clf.generate_visualizations(DATA_DIR)
-            plot_urls = [f"/{DATA_DIR}/{p}" for p in plots.keys()]
+            plot_urls = [f"/{DATA_DIR}/{Path(path).as_posix()}" for path in plots.values()]
         except Exception as e:
             print(f"[learn_from_csv] visualization error: {e}")
             plot_urls = []

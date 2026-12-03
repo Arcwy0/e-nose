@@ -158,7 +158,7 @@ firmware documents no host-loss watchdog. See
 | `--live-http-timeout SECONDS` | `2.0` | Live request deadline, separate from vision deadlines |
 | `--headless` | off | No local plot; print predictions/errors and publish to server. Agg also selects headless behavior |
 | `--prediction-confirmations N` | `2` | Consecutive matching network predictions before local confirmation; adds delay |
-| `--record-session PATH` | omitted | Save canonical readings to NPZ with live mode or menu 8 |
+| `--record-session PATH` | omitted | Journal each reading and export to a new NPZ with live mode or menu 8 |
 | `--record-camera SOURCE` | omitted | With `--live --record-session`, record RGB and e-nose pairs from a V4L2 device or an `rtsp://` URL. Saved locally; no e-nose server or inference |
 | `--camera-max-skew-ms MS` | `50` in RGB mode | Maximum absolute software timestamp difference for a pair; `0 < MS ≤ 1000` |
 
@@ -174,8 +174,16 @@ and confirmation flags. New optional arrays include `prediction_mode`,
 `prediction_errors`, `provisional` and `measurement_latency_seconds`.
 Graceful shutdown cancels queued predictions; an in-flight HTTP request may
 outlive its bounded join. Its callbacks are detached before CSV closure and
-session finalization; this does not kill a server-side request. Graceful exit
-saves the session; forced termination may not.
+session finalization; this does not kill a server-side request. The recorder syncs every sensor reading to `<run>.npz.jsonl` and writes the NPZ
+on graceful exit. Live and RGB recording share the run name and reject an
+existing NPZ, journal or RGB directory. After an interrupted Live run, recover
+the recorded prefix locally into a new directory with
+`python -m enose.client.recover_recording <run>.npz.jsonl --output-dir <new-directory>`.
+The journal survives export. On filesystems with hard links (and on Windows),
+the completed NPZ appears atomically. On other filesystems a forced stop
+during the final exclusive copy can leave a partial NPZ. Recovery always
+writes a new file. See the [RGB recovery procedure](../../docs/ORIN_RGB_RECORDING.md#recover-an-interrupted-recording)
+for camera recordings.
 
 ```bash
 enose-client --port_enose /dev/ttyACM0 --live --headless --live-classify --record-session outputs/session-01.npz --server http://SERVER:8016

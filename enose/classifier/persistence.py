@@ -62,6 +62,7 @@ def build_save_payload(classifier) -> Dict[str, Any]:
         "confusion_matrix_": getattr(classifier, "confusion_matrix_", None),
         "confusion_labels_": list(getattr(classifier, "confusion_labels_", []) or []),
         "last_test_size_": int(getattr(classifier, "last_test_size_", 0) or 0),
+        "validation_reliability_": getattr(classifier, "validation_reliability_", None),
         "validation_strategy_": str(
             getattr(classifier, "validation_strategy_", "unknown")
         ),
@@ -232,6 +233,7 @@ def load(path: str, cls) -> "cls":
     obj.confusion_matrix_ = payload.get("confusion_matrix_", None)
     obj.confusion_labels_ = list(payload.get("confusion_labels_", []) or [])
     obj.last_test_size_ = int(payload.get("last_test_size_", 0) or 0)
+    obj.validation_reliability_ = payload.get("validation_reliability_")
     obj.validation_strategy_ = str(payload.get("validation_strategy_", "unknown"))
     obj.validation_warning_ = payload.get("validation_warning_")
     obj.calibration_strategy_ = str(payload.get("calibration_strategy_", "legacy_or_unknown"))

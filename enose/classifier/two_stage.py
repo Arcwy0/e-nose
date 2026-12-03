@@ -116,7 +116,9 @@ class TwoStageEstimator:
         return result
 
     def predict(self, X) -> np.ndarray:
-        probabilities = self.predict_proba(X)
+        return self._predict_from_probabilities(self.predict_proba(X))
+
+    def _predict_from_probabilities(self, probabilities) -> np.ndarray:
         return self.classes_[np.argmax(probabilities, axis=1)]
 
 

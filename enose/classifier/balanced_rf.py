@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 import pandas as pd
 from sklearn.calibration import CalibratedClassifierCV
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import (
     accuracy_score,
     balanced_accuracy_score,
@@ -22,6 +23,7 @@ from sklearn.metrics import (
     confusion_matrix,
 )
 from sklearn.model_selection import GroupShuffleSplit, StratifiedGroupKFold
+from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import RobustScaler, StandardScaler
 
 try:
@@ -62,7 +64,26 @@ class GroupCalibratedEstimator:
         return np.mean(probabilities, axis=0)
 
     def predict(self, X):
-        return self.classes_[np.argmax(self.predict_proba(X), axis=1)]
+        return self._predict_from_probabilities(self.predict_proba(X))
+
+    def _predict_from_probabilities(self, probabilities):
+        return self.classes_[np.argmax(probabilities, axis=1)]
+
+
+def _set_forest_prediction_workers(estimator):
+    """Limit fitted serving forests, including those inside saved calibrators."""
+    if isinstance(estimator, RandomForestClassifier):
+        estimator.n_jobs = 1
+    elif isinstance(estimator, CalibratedClassifierCV):
+        for fold in getattr(estimator, "calibrated_classifiers_", ()):
+            _set_forest_prediction_workers(
+                getattr(fold, "estimator", getattr(fold, "base_estimator", None))
+            )
+    elif isinstance(estimator, GroupCalibratedEstimator):
+        for _, calibrator in estimator.folds:
+            _set_forest_prediction_workers(calibrator)
+    elif isinstance(estimator, Pipeline) and estimator.steps:
+        _set_forest_prediction_workers(estimator.steps[-1][1])
 
 
 class BalancedRFClassifier(SmellClassifierBase):
@@ -111,6 +132,7 @@ class BalancedRFClassifier(SmellClassifierBase):
         self.per_class_metrics_: Dict[str, Dict[str, float]] = {}
         self.confusion_matrix_: Optional[List[List[int]]] = None
         self.confusion_labels_: List[str] = []
+        self.validation_reliability_: Optional[Dict[str, Any]] = None
         self.last_test_size_: int = 0
         self.validation_strategy_: str = "not_evaluated"
         self.validation_warning_: Optional[str] = None
@@ -500,6 +522,7 @@ class BalancedRFClassifier(SmellClassifierBase):
         self.per_class_metrics_ = {}
         self.confusion_matrix_ = None
         self.confusion_labels_ = []
+        self.validation_reliability_ = None
         self.last_test_size_ = 0
         if len(X_test):
             train_indices = self._split_train_indices_
@@ -509,7 +532,12 @@ class BalancedRFClassifier(SmellClassifierBase):
                 baseline_values[train_indices] if baseline_values is not None else None,
             )
             self.classes_ = np.unique(y_train)
-            y_pred = self.model.predict(self._model_input(X_test))
+            test_input = self._model_input(X_test)
+            if hasattr(self.model, "predict_proba"):
+                y_pred, probabilities = self._model_prediction_outputs(test_input)
+                self._record_validation_reliability(y_test, y_pred, probabilities)
+            else:
+                y_pred = self.model.predict(test_input)
             acc = float(accuracy_score(y_test, y_pred))
             bal_acc = float(balanced_accuracy_score(y_test, y_pred))
             self._log_test_report(y_test, y_pred, acc, bal_acc)
@@ -609,6 +637,24 @@ class BalancedRFClassifier(SmellClassifierBase):
         self._split_test_indices_ = np.asarray([], dtype=int)
         return X_df.reset_index(drop=True), X_df.iloc[:0].copy(), y_series.reset_index(drop=True), y_series.iloc[:0].copy()
 
+    def _record_validation_reliability(self, y_true, y_pred, probabilities) -> None:
+        classes = list(getattr(self.model, "classes_", ()))
+        if probabilities.shape != (len(y_pred), len(classes)):
+            return
+        columns = {label: i for i, label in enumerate(classes)}
+        if not all(label in columns for label in y_pred):
+            return
+        confidence = probabilities[np.arange(len(y_pred)), [columns[label] for label in y_pred]]
+        if not np.all(np.isfinite(confidence) & (confidence >= 0) & (confidence <= 1)):
+            return
+        bins = diagnostics.reliability_bins(y_true, y_pred, confidence)
+        self.validation_reliability_ = {
+            "bin_count": bins["bin_count"],
+            "ece": bins["ece"],
+            **{name: [value if count else None for value, count in zip(bins[name], bins["bin_count"])]
+               for name in ("bin_accuracy", "bin_confidence")},
+        }
+
     def _log_test_report(self, y_test, y_pred, acc: float, bal_acc: float) -> None:
         """Print confusion matrix + per-class precision/recall/F1 so we see
         what the model actually struggles with rather than one conflated
@@ -698,13 +744,13 @@ class BalancedRFClassifier(SmellClassifierBase):
         return True
 
     # ── predict / predict_proba ─────────────────────────────────────────────
-    def _model_input(self, X):
+    def _model_input(self, X, *, scaled=None):
         """Feed legacy pipelines a DataFrame (preserves column names); modern estimators get ndarray."""
         if getattr(self.model, "accepts_raw_features", False):
             self._sync_calibration_baselines()
             frame, _ = self._prepare_xy(X, None)
             return frame[self._model_features].values
-        df = self.process_sensor_data(X)
+        df = self.process_sensor_data(X) if scaled is None else scaled
         feats = self._model_features
         return df[feats] if self._legacy_pipeline else df[feats].values
 
@@ -716,24 +762,26 @@ class BalancedRFClassifier(SmellClassifierBase):
     def predict_proba(self, X) -> np.ndarray:
         if not self.is_fitted:
             raise RuntimeError("Model not fitted")
-        X_input = self._model_input(X)
+        return self._align_probabilities(self._model_probabilities(self._model_input(X)))
 
+    def _model_probabilities(self, X_input, predictions=None) -> np.ndarray:
         if hasattr(self.model, "predict_proba"):
-            proba = self.model.predict_proba(X_input)
-        elif hasattr(self.model, "decision_function"):
+            return self.model.predict_proba(X_input)
+        if hasattr(self.model, "decision_function"):
             dfc = np.array(self.model.decision_function(X_input))
             if dfc.ndim == 1:
                 dfc = np.vstack([-dfc, dfc]).T
             expv = np.exp(dfc - dfc.max(axis=1, keepdims=True))
-            proba = expv / expv.sum(axis=1, keepdims=True)
-        else:
-            preds = self.model.predict(X_input)
-            classes = list(getattr(self.model, "classes_", self.classes_)) or sorted(set(preds))
-            idx = {c: i for i, c in enumerate(classes)}
-            proba = np.zeros((len(preds), len(classes)), dtype=float)
-            for r, c in enumerate(preds):
-                proba[r, idx[c]] = 1.0
+            return expv / expv.sum(axis=1, keepdims=True)
+        preds = self.model.predict(X_input) if predictions is None else predictions
+        classes = list(getattr(self.model, "classes_", self.classes_)) or sorted(set(preds))
+        idx = {c: i for i, c in enumerate(classes)}
+        proba = np.zeros((len(preds), len(classes)), dtype=float)
+        for r, c in enumerate(preds):
+            proba[r, idx[c]] = 1.0
+        return proba
 
+    def _align_probabilities(self, proba: np.ndarray) -> np.ndarray:
         # Align columns to self.classes_ order when available
         if len(self.classes_) and hasattr(self.model, "classes_"):
             model_classes = list(self.model.classes_)
@@ -742,19 +790,54 @@ class BalancedRFClassifier(SmellClassifierBase):
                 proba = proba[:, order]
         return proba
 
+    def _predict_sample(self, X):
+        """Return the label, aligned probabilities and reusable diagnostics input."""
+        if not self.is_fitted:
+            raise RuntimeError("Model not fitted")
+        # A group-calibrated forest runs preprocessing independently in each
+        # fold. The outer diagnostic transform can still run on a best-effort basis.
+        scaled = None if getattr(self.model, "accepts_raw_features", False) else self.process_sensor_data(X)
+        model_input = self._model_input(X, scaled=scaled)
+        predictions, probabilities = self._model_prediction_outputs(model_input)
+        return str(predictions[0]), self._align_probabilities(probabilities)[0], scaled
+
+    def _model_prediction_outputs(self, model_input):
+        """Return fitted-estimator labels and probabilities in estimator order."""
+        predict_from_probabilities = getattr(self.model, "_predict_from_probabilities", None)
+        uses_argmax = type(self.model) in (
+            BalancedRandomForestClassifier, RandomForestClassifier, CalibratedClassifierCV,
+        )
+        # Legacy estimators such as SVC can predict a class other than the
+        # largest probability. Use their actual predict() on the same features.
+        predictions = None if uses_argmax or predict_from_probabilities else self.model.predict(model_input)
+        probabilities = self._model_probabilities(model_input, predictions)
+        if uses_argmax:
+            predictions = self.model.classes_[np.argmax(probabilities, axis=1)]
+        elif predict_from_probabilities:
+            predictions = predict_from_probabilities(probabilities)
+        return predictions, np.asarray(probabilities)
+
+    def _configure_serving(self) -> None:
+        """Avoid per-row job scheduling overhead without changing fit settings."""
+        if self.is_fitted:
+            _set_forest_prediction_workers(self.model)
+
     # ── diagnostics ─────────────────────────────────────────────────────────
     def diagnose_sample(self, X) -> Dict[str, Any]:
         """Per-feature z-scores, OOD score, nearest-centroid L2 for one sample."""
         if not self.is_fitted:
             raise RuntimeError("Model not fitted")
         scaled = self.process_sensor_data(X)
-        probs = self.predict_proba(X)
+        probs = self._align_probabilities(self._model_probabilities(self._model_input(X, scaled=scaled)))
+        return self._diagnose_prepared(scaled, probs[0])
+
+    def _diagnose_prepared(self, scaled, probabilities) -> Dict[str, Any]:
         return diagnostics.diagnose(
             scaled,
             self.feature_means_,
             self.feature_stds_,
             self.class_centroids_,
-            probs[0],
+            probabilities,
             self.classes_,
             features=self._model_features,
         )
@@ -764,7 +847,7 @@ class BalancedRFClassifier(SmellClassifierBase):
         if not self.is_fitted:
             raise RuntimeError("Model not fitted")
         scaled = self.process_sensor_data(X)
-        proba = self.predict_proba(X)[0]
+        proba = self._align_probabilities(self._model_probabilities(self._model_input(X, scaled=scaled)))[0]
 
         row = scaled.iloc[0]
         feats = self._model_features

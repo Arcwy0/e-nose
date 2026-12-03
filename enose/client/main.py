@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import json
 import math
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -171,7 +173,7 @@ def _select_prediction_settings(args):
         print(f"Settings unchanged: {exc}")
 
 
-def _launch_live(args, sensor) -> None:
+def _launch_live(args, sensor, defer_export=None) -> None:
     """Shared entry for both ``--live`` (non-interactive) and menu option 8."""
     from .live import run_live_dashboard
 
@@ -194,6 +196,7 @@ def _launch_live(args, sensor) -> None:
         baseline_policy=args.baseline_policy,
         baseline_seconds=args.baseline_seconds,
         prediction_output=args.prediction_output,
+        defer_export=defer_export,
     )
 
 
@@ -261,6 +264,13 @@ def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
     camera_source = _validate_camera_args(parser, args)
+    if args.record_session and not camera_source and not args.predict_csv:
+        from .recording_journal import check_recording_output
+        from .session import npz_output_path
+        try:
+            check_recording_output(npz_output_path(args.record_session), prediction_output=args.prediction_output)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
     mode = "CSV DIAGNOSTIC" if args.predict_csv else "OFFLINE" if args.offline else args.sensor_backend.upper()
 
     print("=" * 80)
@@ -317,8 +327,10 @@ def main() -> None:
         except (OSError, ValueError) as exc:
             raise SystemExit(f"RGB recording failed: {exc}") from exc
     else:
-        with sensor_lifecycle(sensor):
-            _run_client(args, sensor, server_api, webcam)
+        # A standalone Live run exits the client. Export the already durable
+        # sensor journal after disconnect/cooldown, including on SIGTERM.
+        with ExitStack() as exports, sensor_lifecycle(sensor):
+            _run_client(args, sensor, server_api, webcam, defer_export=exports.callback)
 
 
 def _preflight(args, sensor, server_api):
@@ -359,7 +371,7 @@ def _check_server(args, server_api):
     return True
 
 
-def _run_client(args, sensor, server_api, webcam, *, rgb_capture=None):
+def _run_client(args, sensor, server_api, webcam, *, rgb_capture=None, defer_export=None):
     mode = "OFFLINE" if args.offline else args.sensor_backend.upper()
     if args.record_camera:
         print("RGB recording saves locally; no e-nose server connection or inference.")
@@ -387,7 +399,7 @@ def _run_client(args, sensor, server_api, webcam, *, rgb_capture=None):
         if rgb_capture is not None:
             rgb_capture()
         else:
-            _launch_live(args, sensor)
+            _launch_live(args, sensor, defer_export=defer_export)
         return
 
     # Camera is opened lazily when menu option 1 or 2 is selected.
@@ -420,7 +432,15 @@ def _run_client(args, sensor, server_api, webcam, *, rgb_capture=None):
             elif choice == "7":
                 pipeline.visualize_and_analyze()
             elif choice == "8":
-                _launch_live(args, sensor)
+                # Window close returns to the menu. A signal or error exits
+                # through sensor_lifecycle before waiting for recorder I/O.
+                def finish_menu_recording(callback):
+                    if defer_export is not None and sys.exc_info()[0] is not None:
+                        defer_export(callback)
+                    else:
+                        callback()
+
+                _launch_live(args, sensor, defer_export=finish_menu_recording)
             elif choice == "9":
                 _launch_replay(args)
             elif choice == "10":
